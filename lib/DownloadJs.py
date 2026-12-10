@@ -1,11 +1,33 @@
 # !/usr/bin/env python3
 # -*- encoding: utf-8 -*-
 
-import os,requests,sqlite3,warnings,random
+import os
+import re
+import warnings
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
+
+from lib.Database import DatabaseType
 from lib.common import readConfig
-from lib.common.utils import Utils
 from lib.common.CreatLog import creatLog
+from lib.common.http import HttpClient
+from lib.common.utils import Utils
+
+DOWNLOAD_WORKERS = 8
+DOWNLOAD_TIMEOUT = 20
+INLINE_NAME = "inline-scripts.html.js"
+
+
+def safe_filename(name):
+    """File name that is legal on every OS (URLs may contain ``:``, ``*`` ...)."""
+    name = re.sub(r'[^\w.\-]', '_', name)[:100].strip(".")
+    return name or "index.js"
+
+
+def is_html_page(response):
+    """A 200 answer that is really an HTML page (SPA fallback for a missing script)."""
+    ctype = response.headers.get("Content-Type", "").lower()
+    return "text/html" in ctype and response.content.lstrip()[:1] == b"<"
 
 
 class DownloadJs():
@@ -13,129 +35,88 @@ class DownloadJs():
     def __init__(self, jsRealPaths, options):
         # 传入的js文件的路径
         warnings.filterwarnings('ignore')
-        self.jsRealPaths = jsRealPaths
-        self.blacklist_domains = readConfig.ReadConfig().getValue('blacklist', 'domain')[0]
-        self.blacklistFilenames = readConfig.ReadConfig().getValue('blacklist', 'filename')[0]
+        self.jsRealPaths = list(jsRealPaths)
+        config = readConfig.ReadConfig()
+        self.blacklist_domains = [d.lower() for d in config.getList('blacklist', 'domain')]
+        self.blacklistFilenames = [f.lower() for f in config.getList('blacklist', 'filename')]
         self.options = options
-        self.proxy_data = {'http': self.options.proxy,'https': self.options.proxy}
-        self.UserAgent = ["Mozilla/5.0 (Windows NT 6.1; WOW64; rv:34.0) Gecko/20100101 Firefox/34.0",
-                          "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; en) Opera 9.50",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/534.57.2 (KHTML, like Gecko) Version/5.1.7 Safari/534.57.2",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/39.0.2171.71 Safari/537.36",
-                          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.11 (KHTML, like Gecko) Chrome/23.0.1271.64 Safari/537.11",
-                          "Mozilla/5.0 (Windows; U; Windows NT 6.1; en-US) AppleWebKit/534.16 (KHTML, like Gecko) Chrome/10.0.648.133 Safari/534.16",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64; Trident/7.0; rv:11.0) like Gecko",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/536.11 (KHTML, like Gecko) Chrome/20.0.1132.11 TaoBrowser/2.0 Safari/536.11",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Maxthon/4.4.3.4000 Chrome/30.0.1599.101 Safari/537.36",
-                          "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 5.1; Trident/4.0; SV1; QQDownload 732; .NET4.0C; .NET4.0E; SE 2.X MetaSr 1.0)",
-                          "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; SV1; QQDownload 732; .NET4.0C; .NET4.0E; LBBROWSER)",
-                          "Mozilla/5.0 (Windows; U; Windows NT 6.1; en-us) AppleWebKit/534.50 (KHTML, like Gecko) Version/5.1 Safari/534.50",
-                          "Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; Trident/5.0",
-                          "Opera/9.80 (Windows NT 6.1; U; en) Presto/2.8.131 Version/11.11",
-                          "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 5.1; TencentTraveler 4.0)"]
+        self.http = HttpClient(options, timeout=DOWNLOAD_TIMEOUT)
         self.log = creatLog().get_logger()
 
-    def jsBlacklist(self):
-        newList = self.jsRealPaths[:]  # 防止遍历不全
-        for jsRealPath in newList:  # 遍历js路径
-            res = urlparse(jsRealPath)
-            jsRealPathDomain = res.netloc.lower()  # js的主域名
-            jsRealPathFilename = Utils().getFilename(jsRealPath).lower()  # 获取js名称
-            for blacklistDomain in self.blacklist_domains.split(","):  # 遍历黑名单列表
-                if blacklistDomain in jsRealPathDomain:
-                    flag = 1
-                    break
-                else:
-                    flag = 0
-            if flag:  # 判断js路径中是否存在黑名单
-                self.jsRealPaths.remove(jsRealPath)  # 如果有就进行删除
-            for blacklistFilename in self.blacklistFilenames.split(","):
-                if blacklistFilename in jsRealPathFilename:
-                    flag = 1
-                    break
-                else:
-                    flag = 0
-            if flag:
-                if jsRealPath in self.jsRealPaths:
-                    self.jsRealPaths.remove(jsRealPath)
-        return self.jsRealPaths
+    def isBlacklisted(self, url):
+        domain = urlparse(url).netloc.lower()
+        filename = Utils().getFilename(url).lower()
+        return (any(d in domain for d in self.blacklist_domains) or
+                any(f in filename for f in self.blacklistFilenames))
 
-    def downloadJs(self, tag, host, spiltId):  # 下载js文件
-        if self.options.cookie != None:
-            header = {
-                'User-Agent': random.choice(self.UserAgent),
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Cookie': self.options.cookie,
-                self.options.head.split(':')[0]: self.options.head.split(':')[1]
-            }
-        else:
-            header = {
-                'User-Agent': random.choice(self.UserAgent),
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                self.options.head.split(':')[0]: self.options.head.split(':')[1]
-            }
-        self.jsRealPaths = list(set(self.jsRealPaths)) # list清单去重
+    def jsBlacklist(self):
+        return [url for url in self.jsRealPaths if not self.isBlacklisted(url)]
+
+    def _fetch(self, url):
+        """Download one script; ``None`` when it is missing, not a script or the request failed."""
         try:
-            self.jsRealPaths = self.jsBlacklist()  # 不能放for循环内
-            self.log.debug("js黑名单函数正常")
+            response = self.http.get(url, headers=self.http.headers(content_type=None))
         except Exception as e:
             self.log.error("[Err] %s" % e)
-        for jsRealPath in self.jsRealPaths:
-            jsFilename = Utils().getFilename(jsRealPath)
-            jsTag = Utils().creatTag(6)
-            PATH = "tmp/" + tag + "_" + host + "/" + tag + ".db"
-            conn = sqlite3.connect(os.sep.join(PATH.split('/')))
-            cursor = conn.cursor()
-            conn.isolation_level = None
-            checkSql = "select * from js_file where name = '" + jsFilename + "'"
-            if spiltId == 0:
-                sql = "insert into js_file(name,path,local) values('%s','%s','%s')" % (
-                    jsFilename, jsRealPath, jsTag + "." + jsFilename)
-            else:
-                sql = "insert into js_file(name,path,local,spilt) values('%s','%s','%s',%d)" % (
-                    jsFilename, jsRealPath, jsTag + "." + jsFilename, spiltId)
-            cursor.execute(checkSql)
-            res = cursor.fetchall()
-            if len(res) > 0:
-                self.log.info(Utils().tellTime() + Utils().getMyWord("{have_it}") + jsFilename)
-                conn.close()
-            else:
-                cursor.execute(sql)
-                conn.commit()
-                self.log.info(Utils().tellTime() + Utils().getMyWord("{downloading}") + jsFilename)
-                sslFlag = int(self.options.ssl_flag)
-                if sslFlag == 1:
-                    jsFileData = requests.get(url=jsRealPath, headers=header, proxies=self.proxy_data, verify=False).content
-                else:
-                    jsFileData = requests.get(url=jsRealPath, proxies=self.proxy_data, headers=header).content
-                with open("tmp" + os.sep + tag + "_" + host + os.sep + jsTag + "." + jsFilename, "wb") as js_file:
-                    js_file.write(jsFileData)
-                    js_file.close()
-                    cursor.execute("UPDATE js_file SET success = 1 WHERE local='%s';" % (jsTag + "." + jsFilename))
-                    conn.commit()
-                conn.close()
+            return None
+        if not response.ok or is_html_page(response):
+            self.log.debug("skip %s (HTTP %s)" % (url, response.status_code))
+            return None
+        return response.content
+
+    def _store(self, db, tag, url, data, spiltId):
+        jsFilename = safe_filename(Utils().getFilename(url))
+        local = Utils().creatTag(6) + "." + jsFilename
+        with open(os.path.join(db.getPathfromDB(), local), "wb") as js_file:
+            js_file.write(data)
+        db.addJsFile(Utils().getFilename(url) or jsFilename, url, local,
+                     spilt=spiltId or None, success=1)
+        return local
+
+    def downloadJs(self, tag, host, spiltId):  # 下载js文件
+        """Download every URL that is not stored yet.  ``host`` is kept for compatibility."""
+        return self.downloadAlternatives([[url] for url in self.jsBlacklist()], tag, spiltId)
+
+    def downloadAlternatives(self, groups, tag, spiltId):
+        """Each group lists URLs of the *same* script; the first one that answers wins."""
+        db = DatabaseType(tag)
+        todo = []
+        seen = set()
+        for group in groups:
+            group = [u for u in dict.fromkeys(group) if not self.isBlacklisted(u)]
+            if not group or any(u in seen for u in group):
+                continue
+            seen.update(group)
+            known = next((u for u in group if db.jsFileKnown(u)), None)
+            if known:
+                self.log.info(Utils().tellTime() + Utils().getMyWord("{have_it}") + Utils().getFilename(known))
+                continue
+            todo.append(group)
+
+        def fetch_group(group):
+            for url in group:
+                data = self._fetch(url)
+                if data is not None:
+                    return url, data
+            return group[0], None
+
+        stored = []
+        with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+            for url, data in pool.map(fetch_group, todo):  # results come back in input order
+                self.log.info(Utils().tellTime() + Utils().getMyWord("{downloading}") + Utils().getFilename(url))
+                if data is None:
+                    db.addJsFile(Utils().getFilename(url), url, "", spilt=spiltId or None)
+                    continue
+                stored.append(self._store(db, tag, url, data, spiltId))
+        return stored
 
     def creatInsideJs(self, tag, host, scriptInside, url):  # 生成html的script的文件
         try:
-            jsRealPath = url
-            jsFilename = "7777777.script.inside.html.js" #随便来一个
-            jsTag = Utils().creatTag(6)
-            PATH = "tmp/" + tag + "_" + host + "/" + tag + ".db"
-            conn = sqlite3.connect(os.sep.join(PATH.split('/')))
-            cursor = conn.cursor()
-            conn.isolation_level = None
-            sql = "insert into js_file(name,path,local) values('%s','%s','%s')" % (
-                        jsFilename, jsRealPath, jsTag + "." + jsFilename)
-            cursor.execute(sql)
-            conn.commit()
-            self.log.info(Utils().tellTime() + Utils().getMyWord("{downloading}") + jsFilename)
-            with open("tmp" + os.sep + tag + "_" + host + os.sep + jsTag + "." + jsFilename, "wb") as js_file:
-                js_file.write(str.encode(scriptInside))
-                js_file.close()
-                cursor.execute("UPDATE js_file SET success = 1 WHERE local='%s';" % (jsTag + "." + jsFilename))
-                conn.commit()
-            conn.close()
+            db = DatabaseType(tag)
+            local = Utils().creatTag(6) + "." + INLINE_NAME
+            self.log.info(Utils().tellTime() + Utils().getMyWord("{downloading}") + INLINE_NAME)
+            with open(os.path.join(db.getPathfromDB(), local), "wb") as js_file:
+                js_file.write(scriptInside.encode("utf-8", "replace"))
+            db.addJsFile(INLINE_NAME, url, local, success=1)
         except Exception as e:
             self.log.error("[Err] %s" % e)

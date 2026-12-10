@@ -1,95 +1,107 @@
 # !/usr/bin/env python3
 # -*- encoding: utf-8 -*-
 
-import os,random,locale,time,shutil
-from lib.common import readConfig
-from lib.common.cmdline import CommandLines
+import hashlib
+import locale
+import os
+import random
+import shutil
+import string
+import time
+
+from lib.common import paths, readConfig
+from lib.common.cmdline import peek_options
+
+_TAG_CHARS = string.ascii_letters + string.digits
+_lang_cache = {}
+
+
+def _system_language():
+    """Two letter language code of the OS locale, ``en`` when unknown."""
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        value = os.environ.get(var)
+        if value and value not in ("C", "POSIX"):
+            return value[:2].lower()
+    try:
+        value = locale.getlocale()[0]
+        if value:
+            return value[:2].lower()
+    except (ValueError, TypeError):
+        pass
+    return "en"
 
 
 class Utils():
 
     def creatTag(self, num):  # 生成随机tag
-        H = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-        salt = ''
-        for i in range(num):
-            salt += random.choice(H)
-        return salt
+        return ''.join(random.choices(_TAG_CHARS, k=num))
 
     def getFilename(self, url):
-        filename = url.split('/')[-1]
-        filename = filename.split('?')[0]
-        return filename
+        return url.split('#')[0].split('?')[0].split('/')[-1]
 
-    def creatSometing(self, choice, path):  # choice1文件夹，2文件
-        # 返回0已经存在，返回1创建文件夹成功，返回2创建文件夹失败
-        if choice == 1:
-            path = path.split('/')  # 输入统一用 /
-            path = os.sep.join(path)
-            path = os.getcwd() + os.sep + path
-            try:
-                if not os.path.exists(path):
-                    os.makedirs(path)
-                    return 1
-            except:
-                return 2
-            return 0
+    def creatSometing(self, choice, path):
+        """choice 1: make the folder ``path``; choice 2: make the parent folder of file ``path``.
+
+        Relative paths are resolved against the work directory (input always uses '/').
+        Returns 0 already exists, 1 created, 2 failed.
+        """
+        parts = path.split('/')  # 输入统一用 /
         if choice == 2:
-            path = path.split('/')
-            del path[-1]
-            path = os.sep.join(path)    #
-            path = os.getcwd() + os.sep + path
-            try:
-                if not os.path.exists(path):
-                    os.makedirs(path)
-                    return 1
-            except:
-                return 2
-            return 0
+            parts = parts[:-1]
+        target = paths.work(*parts)
+        try:
+            if os.path.isdir(target):
+                return 0
+            os.makedirs(target)
+            return 1
+        except OSError:
+            return 2
 
     def getMiddleStr(self, content, startStr, endStr):  # 获取中间字符串通用函数
-        startIndex = content.index(startStr)
-        if startIndex >= 0:
-            startIndex += len(startStr)
-        endIndex = content.index(endStr)
+        startIndex = content.index(startStr) + len(startStr)
+        endIndex = content.index(endStr, startIndex)
         return content[startIndex:endIndex]
 
+    def _language(self):
+        options = peek_options()
+        lang = getattr(options, "language", None) if options is not None else None
+        return (lang or _system_language()).lower()
+
     def getMyWord(self, someWord):
-        lang = CommandLines().cmd().language
-        if lang:
-            localLang = lang
-        else:
-            try:
-                localLang = locale.getdefaultlocale()[0][0:2]
-            except:
-                localLang = 'en' #默认英语
-        try:
-            myWord = readConfig.ReadConfig().getLang(localLang,someWord)[0]
-        except:
-            myWord = readConfig.ReadConfig().getLang('en',someWord)[0] #默认英语
-        return myWord
-
-    def tellTime(self): #时间输出
-        localtime = "[" + str(time.strftime('%H:%M:%S',time.localtime(time.time()))) + "] "
-        return localtime
-
-    def getMD5(self,file_path):
-        files_md5 = os.popen('md5 %s' % file_path).read().strip()
-        file_md5 = files_md5.replace('MD5 (%s) = ' % file_path, '')
-        return file_md5
-
-    def copyPath(self,path,out):
-        out = out + os.sep + path.split(os.sep)[-1]
-        os.mkdir(out)
-        for files in os.listdir(path):
-            name = os.path.join(path, files)
-            back_name = os.path.join(out, files)
-            if os.path.isfile(name):
-                if os.path.isfile(back_name):
-                    if self.getMD5(name) != self.getMD5(back_name):
-                        shutil.copy(name,back_name)
-                else:
-                    shutil.copy(name, back_name)
+        lang = self._language()
+        key = (lang, someWord)
+        word = _lang_cache.get(key)
+        if word is None:
+            reader = readConfig.ReadConfig()
+            for candidate in (lang, 'en'):  # 找不到就回退到英语
+                try:
+                    word = reader.getLang(candidate, someWord)[-1]
+                    break
+                except KeyError:
+                    continue
             else:
-                if not os.path.isdir(back_name):
-                    os.makedirs(back_name)
-                self.main(name, back_name)
+                word = someWord
+            _lang_cache[key] = word
+        return word
+
+    def tellTime(self):  # 时间输出
+        return "[" + time.strftime('%H:%M:%S', time.localtime()) + "] "
+
+    def getMD5(self, file_path):
+        digest = hashlib.md5()
+        with open(file_path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def copyPath(self, path, out):
+        """Copy folder ``path`` to ``out/<folder name>``, only touching changed files."""
+        target = os.path.join(out, os.path.basename(os.path.normpath(path)))
+        for parent, dirnames, filenames in os.walk(path):
+            rel = os.path.relpath(parent, path)
+            dest_dir = target if rel == os.curdir else os.path.join(target, rel)
+            os.makedirs(dest_dir, exist_ok=True)
+            for name in filenames:
+                src, dst = os.path.join(parent, name), os.path.join(dest_dir, name)
+                if not os.path.isfile(dst) or self.getMD5(src) != self.getMD5(dst):
+                    shutil.copy(src, dst)

@@ -1,96 +1,53 @@
 #!/usr/bin/env python3
 # -*- encoding: utf-8 -*-
 
-import urllib3,random,requests
-from time import sleep
-from tqdm import tqdm,trange
-from lib.common.utils import Utils
 from lib.common.CreatLog import creatLog
-from concurrent.futures import ThreadPoolExecutor,wait, ALL_COMPLETED
+from lib.common.http import HttpClient, map_parallel
+from lib.common.utils import Utils
+
+MISSING, GET_OK, NEED_POST = 0, 1, 2
+
+
+def classify(status_code):
+    """HTTP status of a GET probe -> ``api_tree.success`` value.
+
+    404 -> 0 (not there), 405/401 -> 2 (exists, wants another method / credentials), else 1.
+    """
+    if status_code == 404:
+        return MISSING
+    if status_code in (405, 401):
+        return NEED_POST
+    return GET_OK
 
 
 class ApiResponse(object):
-    def __init__(self, urls,options):
+    """Which of the collected API URLs exist?  ``run()`` returns ``{url: 0|1|2}``.
+
+    The body of every answer that is not a 404 is kept in ``self.texts``, so the
+    controller does not have to request the very same URLs a second time.
+    """
+
+    def __init__(self, urls, options):
         self.log = creatLog().get_logger()
-        self.UserAgent = ["Mozilla/5.0 (Windows NT 6.1; WOW64; rv:34.0) Gecko/20100101 Firefox/34.0",
-                          "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; en) Opera 9.50",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/534.57.2 (KHTML, like Gecko) Version/5.1.7 Safari/534.57.2",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/39.0.2171.71 Safari/537.36",
-                          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.11 (KHTML, like Gecko) Chrome/23.0.1271.64 Safari/537.11",
-                          "Mozilla/5.0 (Windows; U; Windows NT 6.1; en-US) AppleWebKit/534.16 (KHTML, like Gecko) Chrome/10.0.648.133 Safari/534.16",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64; Trident/7.0; rv:11.0) like Gecko",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/536.11 (KHTML, like Gecko) Chrome/20.0.1132.11 TaoBrowser/2.0 Safari/536.11",
-                          "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Maxthon/4.4.3.4000 Chrome/30.0.1599.101 Safari/537.36",
-                          "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 5.1; Trident/4.0; SV1; QQDownload 732; .NET4.0C; .NET4.0E; SE 2.X MetaSr 1.0)",
-                          "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; SV1; QQDownload 732; .NET4.0C; .NET4.0E; LBBROWSER)",
-                          "Mozilla/5.0 (Windows; U; Windows NT 6.1; en-us) AppleWebKit/534.50 (KHTML, like Gecko) Version/5.1 Safari/534.50",
-                          "Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; Trident/5.0",
-                          "Opera/9.80 (Windows NT 6.1; U; en) Presto/2.8.131 Version/11.11",
-                          "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 5.1; TencentTraveler 4.0)"]
-        self.codes = []
-        self.url = []
-        self.urls = urls
-        self.res = {}
+        self.urls = list(urls)
         self.options = options
-        self.proxy_data = {'http': self.options.proxy,'https': self.options.proxy}
+        self.http = HttpClient(options)
+        self.res = {}
+        self.texts = {}
 
     def check(self, url):
-        urllib3.disable_warnings()  # 禁止跳出来对warning
-        if self.options.contenttype != None:
-            contenttype = self.options.contenttype
-        else:
-            contenttype = 'application/x-www-form-urlencoded'
-        if self.options.cookie != None:
-            headers = {
-                'User-Agent': random.choice(self.UserAgent),
-                'Content-Type': contenttype,
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Cookie':self.options.cookie,
-                self.options.head.split(':')[0]: self.options.head.split(':')[1]
-
-            }
-        else:
-            headers = {
-                'User-Agent': random.choice(self.UserAgent),
-                'Content-Type': contenttype,
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                self.options.head.split(':')[0]: self.options.head.split(':')[1]
-
-            }
-        s = requests.Session()
-        s.keep_alive = False
-        sslFlag = int(self.options.ssl_flag)
         try:
-            if sslFlag == 1:
-                code = str(s.get(url, headers=headers, timeout=6, proxies=self.proxy_data, verify=False).status_code)  # 正常的返回code是int类型
-            else:
-                code = str(s.get(url, headers=headers, timeout=6, proxies=self.proxy_data).status_code)
-            # if code == "405":
-            #     self.res[url] = 2
-            if code != "404":
-                self.res[url] = 1
-
-            if code == "405" or code == "401":
-                self.res[url] = 2
-
-            # 406 请求方法 不一致
-            elif code == "404":
-                self.res[url] = 0
+            response = self.http.get(url, headers=self.http.form_headers())
+            code = response.status_code
         except Exception as e:
             self.log.error("[Err] %s" % e)
+            return None
+        self.res[url] = classify(code)
+        if code != 404:
+            self.texts[url] = response.text
+        return code
 
     def run(self):
-        # target = (url for url in self.urls)
         self.log.info(Utils().tellTime() + Utils().getMyWord("{response_start}"))
-        nums = len(self.urls)
-        for _ in trange(nums):
-            sleep(0.01)
-        pool = ThreadPoolExecutor(20)
-        allTask = [pool.submit(self.check, domain) for domain in self.urls]
-        wait(allTask, return_when=ALL_COMPLETED)
+        map_parallel(self.check, self.urls, log=self.log)
         return self.res
-        # for future in as_completed(allTask):
-        #     data = future.result()
-        #     print(data)
-
-# if __name__ == '__main__':

@@ -1,180 +1,309 @@
 #!/usr/bin/env python3
 # -*- encoding: utf-8 -*-
+"""Recover the lazily loaded (code split) chunks of webpack bundles."""
 
-import node_vm2, os, re, sqlite3
-from urllib.parse import urlparse
-from lib.common.utils import Utils
+import os
+import re
+from urllib.parse import urljoin, urlparse
+
 from lib.Database import DatabaseType
 from lib.DownloadJs import DownloadJs
-from lib.common.groupBy import GroupBy
 from lib.common.CreatLog import creatLog
+from lib.common.groupBy import GroupBy
+from lib.common.jsexpr import JSExprError, chunk_id_values, evaluate, object_keys, tokenize
+from lib.common.utils import Utils
+
+BRUTE_FORCE_RANGE = 500  # chunk ids 0..499 are probed per known chunk file
+PROBE_RANGE = 1000       # ids probed when the loader expression does not list every chunk
+MAX_EXPRESSION = 30000
+
+CREATE_SCRIPT_RE = re.compile(r'createElement\(\s*["\']script["\']\s*\)')
+# webpack 4:  <runtime>.p+"static/js/"+({}[e]||e)+"."+{0:"a1b2"}[e]+".js"    (also the unminified "p + ""  + ...")
+W4_HEAD_RE = re.compile(r'[\w$]\.p\s*\+\s*(?=["\'`(\w])')
+# webpack 5:  <runtime>.u=function(e){return "static/js/"+e+"."+{...}[e]+".js"}   /   .u=e=>"..."
+W5_HEAD_RE = re.compile(r'\.u\s*=\s*(?:function\s*\(\s*(\w+)\s*\)\s*\{\s*return\s*|\(\s*(\w+)\s*\)\s*=>\s*(\{\s*return\s*)?|(\w+)\s*=>\s*(\{\s*return\s*)?)')
+PUBLIC_PATH_RE = re.compile(r'[\w$]\.p\s*=\s*"([^"]*)"')
+CHUNK_FILE_RE = re.compile(r'^(?:[^.]+\.)?(\d+)(\.[\w-]+(?:\.chunk)?\.js)$')
+ENDS_WITH_JS_RE = re.compile(r'\.js\s*["\'`]\s*\)*\s*$')
+# ids the code asks for:  n.e(314)   __webpack_require__.e("src_a_js")   n.e(/* import() */ "vendors~c")
+CHUNK_CALL_RE = re.compile(r'[\w$]\.e\(\s*(?:/\*.*?\*/\s*)?("(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|\d+)\s*\)')
+UNKNOWN_ID = 987654321  # an id no real chunk has: used to tell "complete map" from "open expression"
+
+
+def scan_expression(text, start):
+    """End index of the JS expression that begins at ``start`` (quote and bracket aware)."""
+    depth = 0
+    quote = None
+    i = start
+    while i < len(text) and i - start < MAX_EXPRESSION:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'`":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif depth == 0 and c in ";,\n":
+            return i
+        i += 1
+    return i
+
+
+def infer_variable(expression):
+    """Name of the chunk-id parameter used inside ``expression``."""
+    index = re.search(r'\[\s*([A-Za-z_$][\w$]*)\s*\]', expression)
+    if index:
+        return index.group(1)
+    try:
+        tokens = tokenize(expression)
+    except JSExprError:
+        return "e"
+    names = []
+    for n, (kind, val) in enumerate(tokens):
+        if kind != "id" or val in ("undefined", "null", "true", "false", "NaN", "String", "Number"):
+            continue
+        is_key = n + 1 < len(tokens) and tokens[n + 1] == ("op", ":") and tokens[n - 1] in (("op", "{"), ("op", ","))
+        is_method = n > 0 and tokens[n - 1] == ("op", ".")
+        if not is_key and not is_method and val not in names:
+            names.append(val)
+    return names[0] if names else "e"
+
+
+def chunk_expressions(text):
+    """Yield ``(variable, expression)`` for every chunk-url expression found in a loader."""
+    for m in W4_HEAD_RE.finditer(text):
+        expression = text[m.end():scan_expression(text, m.end())].strip()
+        if ENDS_WITH_JS_RE.search(expression) and len(expression) < MAX_EXPRESSION:
+            yield infer_variable(expression), expression
+    for m in W5_HEAD_RE.finditer(text):
+        variable = m.group(1) or m.group(2) or m.group(4)
+        expression = text[m.end():scan_expression(text, m.end())].strip()
+        if ".js" in expression:
+            yield variable, expression
+
+
+def evaluate_chunks(variable, expression, extra_ids=()):
+    """Relative chunk file names produced by ``expression`` (e.g. ``static/js/0.a1b2.js``).
+
+    Ids come from the object literals inside the expression plus ``extra_ids`` (the ids
+    the code passes to ``n.e(...)``).
+    """
+    ids = {}
+    for chunk_id in list(chunk_id_values(object_keys(expression))) + list(extra_ids):
+        ids.setdefault(str(chunk_id), chunk_id)
+    names = []
+    for chunk_id in ids.values():
+        try:
+            name = evaluate(expression, {variable: chunk_id})
+        except JSExprError:
+            continue
+        if isinstance(name, str) and "undefined" not in name and name not in names:
+            names.append(name)
+    return names
+
+
+def is_open(variable, expression):
+    """True when the expression yields a file name for ids it does not list.
+
+    ``"js/"+e+".85be2d.js"`` or ``({11:"group-x"}[e]||e)+".js"`` do not enumerate their
+    chunks (numeric ids simply pass through), whereas a ``{4:"68229fc2",...}[e]`` hash
+    map lists every chunk and evaluates to ``undefined`` for any other id.
+    """
+    try:
+        name = evaluate(expression, {variable: UNKNOWN_ID})
+    except JSExprError:
+        return False
+    return isinstance(name, str) and "undefined" not in name
+
+
+def probe_names(variable, expression, exclude=()):
+    """File names for the ids ``0..PROBE_RANGE-1`` (to be checked against the server)."""
+    names = []
+    for chunk_id in range(PROBE_RANGE):
+        try:
+            name = evaluate(expression, {variable: chunk_id})
+        except JSExprError:
+            return []
+        if isinstance(name, str) and name not in exclude and name not in names:
+            names.append(name)
+    return names
+
+
+def referenced_chunk_ids(text):
+    """Chunk ids that the code loads (``n.e(314)``); numeric ones as int, named ones as str."""
+    ids = []
+    for raw in CHUNK_CALL_RE.findall(text):
+        value = int(raw) if raw.isdigit() else raw[1:-1]
+        if value not in ids:
+            ids.append(value)
+    return ids
+
+
+def public_path(text):
+    m = PUBLIC_PATH_RE.search(text)
+    return m.group(1) if m else None
+
+
+def chunk_urls(loader_url, relative_name, public=None):
+    """Candidate URLs for one chunk, most likely first.
+
+    1. webpack's ``publicPath`` + the path in the expression,
+    2. the loader's own folder + the path (``publicPath: 'auto'``),
+    3. the loader's folder + the bare file name (all chunks next to the loader).
+    """
+    candidates = []
+    if public is not None:
+        candidates.append(urljoin(urljoin(loader_url, public or "."), relative_name))
+    candidates.append(urljoin(loader_url, relative_name))
+    candidates.append(urljoin(loader_url, os.path.basename(relative_name)))
+    return list(dict.fromkeys(candidates))
+
+
+MAX_ROUNDS = 10
+
+
+class Loader(object):
+    """One chunk-url expression found in a webpack runtime file."""
+
+    def __init__(self, path, variable, expression, public):
+        self.path = path
+        self.variable = variable
+        self.expression = expression
+        self.public = public
+        self.seen = set()  # relative chunk names already handled
+        self.split_id = None
 
 
 class RecoverSpilt():
 
     def __init__(self, projectTag, options):
-        self.name_list = []
-        self.remotePaths = []
-        self.jsFileNames = []
-        self.localFileNames = []
-        self.remoteFileURLs = []
-        self.js_compile_results = []
         self.projectTag = projectTag
         self.options = options
+        self.db = DatabaseType(projectTag)
+        self.remoteFileURLs = []
+        self._ids_cache = {}
         self.log = creatLog().get_logger()
 
-    def jsCodeCompile(self, jsCode, jsFilePath):
-        try:
-            self.log.info(Utils().tellTime() + Utils().getMyWord("{get_codesplit}"))
-            variable = re.findall(r'\[.*?\]', jsCode)
-            if "[" and "]" in variable[0]:
-                variable = variable[0].replace("[", "").replace("]", "")
-            jsCodeFunc = "function js_compile(%s){js_url=" % (variable) + jsCode + "\nreturn js_url}"
-            pattern_jscode = re.compile(r"\(\{\}\[(.*?)\]\|\|.\)", re.DOTALL)
-            flag_code = pattern_jscode.findall(jsCodeFunc)
-            if flag_code:
-                jsCodeFunc = jsCodeFunc.replace("({}[%s]||%s)" % (flag_code[0], flag_code[0]), flag_code[0])
-            pattern1 = re.compile(r"\{(.*?)\:")
-            pattern2 = re.compile(r"\,(.*?)\:")
-            nameList1 = pattern1.findall(jsCode)
-            nameList2 = pattern2.findall(jsCode)
-            nameList = nameList1 + nameList2
-            nameList = list(set(nameList))
-            projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-            connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-            cursor = connect.cursor()
-            connect.isolation_level = None
-            localFile = jsFilePath.split(os.sep)[-1]
-            sql = "insert into js_split_tree(jsCode,js_name) values('%s','%s')" % (jsCode, localFile)
-            cursor.execute(sql)
-            connect.commit()
-            cursor.execute("select id from js_split_tree where js_name='%s'" % (localFile))
-            jsSplitId = cursor.fetchone()[0]
-            cursor.execute("select path from js_file where local='%s'" % (localFile))
-            jsUrlPath = cursor.fetchone()[0]
-            connect.close()
-            with node_vm2.VM() as vm:
-                vm.run(jsCodeFunc)
-                for name in nameList:
-                    if "\"" in name:
-                        name = name.replace("\"", "")
-                    if "undefined" not in vm.call("js_compile", name):
-                        jsFileName = vm.call("js_compile", name)
-                        self.jsFileNames.append(jsFileName)
-            self.log.info(Utils().tellTime() + Utils().getMyWord("{run_codesplit_s}") + str(len(self.jsFileNames)))
-            self.getRealFilePath(jsSplitId, self.jsFileNames, jsUrlPath)
-            self.log.debug("jscodecomplie模块正常")
-        except Exception as e:
-            self.log.error("[Err] %s" % e)  # 这块有问题，逻辑要改进
-            return 0
+    # ------------------------------------------------------------- map based
+    def findLoaders(self, jsFilePath):
+        with open(jsFilePath, 'r', encoding='UTF-8', errors="ignore") as f:  # 防编码报错
+            text = f.read()
+        if not CREATE_SCRIPT_RE.search(text):
+            return []
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{maybe_have_codesplit}") + Utils().getFilename(jsFilePath))
+        public = public_path(text)
+        return [Loader(jsFilePath, variable, expression, public)
+                for variable, expression in dict.fromkeys(chunk_expressions(text))]
 
-    def checkCodeSpilting(self, jsFilePath):
-        jsOpen = open(jsFilePath, 'r', encoding='UTF-8',errors="ignore")  # 防编码报错
-        jsFile = jsOpen.readlines()
-        jsFile = str(jsFile)  # 二次转换防报错
-        if "document.createElement(\"script\");" in jsFile:
-            self.log.info(
-                Utils().tellTime() + Utils().getMyWord("{maybe_have_codesplit}") + Utils().getFilename(jsFilePath))
-            pattern = re.compile(r"\w\.p\+\"(.*?)\.js", re.DOTALL)
-            if pattern:
-                jsCodeList = pattern.findall(jsFile)
-                for jsCode in jsCodeList:
-                    if len(jsCode) < 30000:
-                        jsCode = "\"" + jsCode + ".js\""
-                        self.jsCodeCompile(jsCode, jsFilePath)
+    def referencedIds(self):
+        """Every chunk id requested by any downloaded file (cached per file)."""
+        ids = {}
+        for path in self.db.projectFiles():
+            if path not in self._ids_cache:
+                with open(path, 'r', encoding='UTF-8', errors="ignore") as f:
+                    self._ids_cache[path] = referenced_chunk_ids(f.read())
+            for chunk_id in self._ids_cache[path]:
+                ids.setdefault(str(chunk_id), chunk_id)
+        return list(ids.values())
 
-    def getRealFilePath(self, jsSplitId, jsFileNames, jsUrlpath):
-        # 我是没见过webpack异步加载的js和放异步的js不在同一个目录下的，这版先不管不同目录的情况吧
-        jsRealPaths = []
-        res = urlparse(jsUrlpath)
-        resForDB = urlparse(self.options.url) # 但是会有js和扫描目标不在同一个域名的情况 现在我遇到了 这样保证数据库能正常载入
-        if "§§§" in jsUrlpath:  # html中script情況
-            jsUrlpath = jsUrlpath.split('§§§')[0]
-            tmpUrl = jsUrlpath.split("/")
-            if "." in tmpUrl[-1]:
-                del tmpUrl[-1]
-            base_url = "/".join(tmpUrl)
-            for jsFileName in jsFileNames:
-                jsFileName = base_url + jsFileName
-                jsRealPaths.append(jsFileName)
-        else:
-            tmpUrl = jsUrlpath.split("/")
-            del tmpUrl[-1]
-            base_url = "/".join(tmpUrl) + "/"
-            for jsFileName in jsFileNames:
-                jsFileName = Utils().getFilename(jsFileName)  # 获取js名称
-                jsFileName = base_url + jsFileName
-                jsRealPaths.append(jsFileName)
+    def jsCodeCompile(self, loader, ids=()):
+        """Download the chunks ``loader`` yields for ``ids`` that were not fetched yet; returns how many."""
         try:
-            domain = resForDB.netloc
-            if ":" in domain:
-                domain = str(domain).replace(":", "_") #处理端口号
-            DownloadJs(jsRealPaths,self.options).downloadJs(self.projectTag, domain, jsSplitId)
-            self.log.debug("downjs功能正常")
+            jsUrlPath = self.db.getJsUrlFromDB(os.path.basename(loader.path))
+            if not jsUrlPath:
+                return 0
+            base = jsUrlPath.split('§§§')[0]
+            names = [n for n in evaluate_chunks(loader.variable, loader.expression, ids) if n not in loader.seen]
+            return self._download(loader, base, names)
         except Exception as e:
             self.log.error("[Err] %s" % e)
+            return 0
 
-    def checkSpiltingTwice(self, projectPath):
-        self.log.info(Utils().tellTime() + Utils().getMyWord("{check_codesplit_twice}"))
-        for parent, dirnames, filenames in os.walk(projectPath, followlinks=True):
-            for filename in filenames:
-                if filename != self.projectTag + ".db":
-                    tmpName = filename.split(".")
-                    if len(tmpName) == 4:
-                        localFileName = "." + tmpName[-2] + ".js"
-                        self.localFileNames.append(localFileName)
-                        remotePath = DatabaseType(self.projectTag).getJsUrlFromDB(filename, projectPath)
-                        tmpRemotePath = remotePath.split("/")
-                        del tmpRemotePath[-1]
-                        newRemotePath = "/".join(tmpRemotePath) + "/"
-                        self.remotePaths.append(newRemotePath)
-        self.remotePaths = list(set(self.remotePaths))
-        if len(self.localFileNames) > 3:  # 一切随缘
-            localFileName = self.localFileNames[0]
-            for baseurl in self.remotePaths:
-                tmpRemoteFileURLs = []
-                res = urlparse(baseurl)
-                i = 0
-                while i < 500:
-                    remoteFileURL = baseurl + str(i) + localFileName
-                    i = i + 1
-                    tmpRemoteFileURLs.append(remoteFileURL)
-                GroupBy(tmpRemoteFileURLs,self.options).stat()
-                tmpRemoteFileURLs = GroupBy(tmpRemoteFileURLs,self.options).start()
-                for remoteFileURL in tmpRemoteFileURLs:
-                    self.remoteFileURLs.append(remoteFileURL)
-        else:
-            for localFileName in self.localFileNames:
-                for baseurl in self.remotePaths:
-                    tmpRemoteFileURLs = []
-                    res = urlparse(baseurl)
-                    i = 0
-                    while i < 500:
-                        remoteFileURL = baseurl + str(i) + localFileName
-                        i = i + 1
-                        tmpRemoteFileURLs.append(remoteFileURL)
-                    GroupBy(tmpRemoteFileURLs,self.options).stat()
-                    tmpRemoteFileURLs = GroupBy(tmpRemoteFileURLs,self.options).start()
-                    for remoteFileURL in tmpRemoteFileURLs:
-                        self.remoteFileURLs.append(remoteFileURL)
-        if self.remoteFileURLs != []:
-            domain = res.netloc
-            if ":" in domain:
-                domain = str(domain).replace(":", "_") #处理端口号
-            self.remoteFileURLs = list(set(self.remoteFileURLs))  # 其实不会重复
-            self.log.info(Utils().tellTime() + Utils().getMyWord("{check_codesplit_twice_fini_1}") + str(len(self.remoteFileURLs)) + Utils().getMyWord("{check_codesplit_twice_fini_2}"))
-            DownloadJs(self.remoteFileURLs,self.options).downloadJs(self.projectTag, domain, 999)  # 999表示爆破
+    def _download(self, loader, base, names):
+        if not names:
+            return 0
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{get_codesplit}"))
+        loader.seen.update(names)
+        if loader.split_id is None:
+            loader.split_id = self.db.addJsSplitTree(loader.expression, os.path.basename(loader.path))
+        groups = [chunk_urls(base, name, loader.public) for name in names]
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{run_codesplit_s}") + str(len(groups)))
+        DownloadJs([], self.options).downloadAlternatives(groups, self.projectTag, loader.split_id)
+        self.log.debug("jscodecomplie模块正常")
+        return len(groups)
+
+    def probeOpenLoader(self, loader):
+        """Last resort for ``"js/"+e+".hash.js"`` loaders whose code never names a chunk id."""
+        jsUrlPath = self.db.getJsUrlFromDB(os.path.basename(loader.path))
+        if not jsUrlPath or not is_open(loader.variable, loader.expression):
+            return 0
+        base = jsUrlPath.split('§§§')[0]
+        guesses = probe_names(loader.variable, loader.expression, exclude=loader.seen)
+        urls = {chunk_urls(base, n, loader.public)[0]: n for n in guesses}
+        hits = GroupBy(list(urls), self.options).start(early_stop=False)
+        return self._download(loader, base, [urls[u] for u in hits])
 
     def recoverStart(self):
-        projectPath = DatabaseType(self.projectTag).getPathfromDB()
-        for parent, dirnames, filenames in os.walk(projectPath, followlinks=True):
-            for filename in filenames:
-                if filename != self.projectTag + ".db":
-                    filePath = os.path.join(parent, filename)
-                    self.checkCodeSpilting(filePath)
+        loaders = []
+        for filePath in list(self.db.projectFiles()):
+            try:
+                loaders.extend(self.findLoaders(filePath))
+            except Exception as e:
+                self.log.error("[Err] %s" % e)
+        for _ in range(MAX_ROUNDS):  # chunks can lazily load further chunks
+            ids = self.referencedIds()
+            if not sum(self.jsCodeCompile(loader, ids) for loader in loaders):
+                break
+        for loader in loaders:
+            if not loader.seen:
+                try:
+                    self.probeOpenLoader(loader)
+                except Exception as e:
+                    self.log.error("[Err] %s" % e)
+                if not loader.seen:
+                    self.log.warning("[Warn] no chunk could be derived from the loader expression in %s: %s"
+                                     % (os.path.basename(loader.path), loader.expression[:120]))
         try:
-            self.checkSpiltingTwice(projectPath)
+            self.checkSpiltingTwice()
             self.log.debug("checkSpiltingTwice模块正常")
         except Exception as e:
             self.log.error("[Err] %s" % e)
         self.log.info(Utils().tellTime() + Utils().getMyWord("{check_js_fini}"))
+
+    # ----------------------------------------------------------- brute force
+    def seeds(self):
+        """``(base url, suffix)`` of every downloaded ``<id>.<hash>.js`` style chunk."""
+        seeds = []
+        for row in self.db.db().query("select path,local from js_file where success = 1"):
+            local = row["local"] or ""
+            name = local.split(".", 1)[1] if "." in local else local  # strip the random tag
+            m = CHUNK_FILE_RE.match(name)
+            if m and row["path"]:
+                base = row["path"].rsplit("/", 1)[0] + "/"
+                seed = (base, m.group(2))
+                if seed not in seeds:
+                    seeds.append(seed)
+        return seeds
+
+    def checkSpiltingTwice(self, projectPath=None):
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{check_codesplit_twice}"))
+        seeds = self.seeds()
+        if len(seeds) > 3:  # 一切随缘
+            seeds = seeds[:1]
+        known = {row["path"] for row in self.db.db().query("select path from js_file")}
+        for base, suffix in seeds:
+            candidates = [base + str(i) + suffix for i in range(BRUTE_FORCE_RANGE)]
+            candidates = [u for u in candidates if u not in known]
+            self.remoteFileURLs.extend(GroupBy(candidates, self.options).start())
+        if self.remoteFileURLs:
+            self.remoteFileURLs = list(dict.fromkeys(self.remoteFileURLs))
+            self.log.info(Utils().tellTime() + Utils().getMyWord("{check_codesplit_twice_fini_1}") +
+                          str(len(self.remoteFileURLs)) + Utils().getMyWord("{check_codesplit_twice_fini_2}"))
+            DownloadJs(self.remoteFileURLs, self.options).downloadJs(self.projectTag, "", 999)  # 999表示爆破

@@ -1,402 +1,353 @@
 #!/usr/bin/env python3
 # -*- encoding: utf-8 -*-
+"""Work out which request parameters every API takes by looking at the JS around its URL.
 
-import os,re,sqlite3,random,json,time
-from time import sleep
-from tqdm import trange
-from urllib.parse import urlparse
+For each live API the JS files are searched for the string literal that holds its path;
+the code around that literal is then mined for the parameter names:
+
+* an object literal handed to the call: ``s.post("/api/x", {name: e.name})``
+* a request config: ``{url: "/api/x", method: "post", data: {...}}`` / ``params: {...}``
+* a query string inside the literal: ``"/api/x?id="``
+* a wrapper function whose payload is a bare variable (``function login(e){return s.post("/api/login", e)}``):
+  the call sites ``login({username: ..., password: ...})`` are used instead
+
+The result is stored in ``api_tree.option`` as ``{"type": "get|post", "post": [{name, default}], "get": [...]}``.
+When nothing at all is found the quoted words near the URL are used as a last resort.
+
+Compared with the original implementation this reads every file once (it was
+O(APIs x files x lines)), treats API names literally (they were used as regular expressions),
+builds the stored JSON with ``json.dumps`` and parameterised SQL (a quote in the JS broke the
+UPDATE statements) and has no artificial ``sleep`` calls.
+"""
+
+import json
+import random
+import re
+import string
+from collections import defaultdict
+
 from lib.common import readConfig
-from lib.common.utils import Utils
-from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
+from lib.common.cmdline import peek_options
+from lib.Database import DatabaseType
+
+WINDOW_BEFORE = 250
+WINDOW_AFTER = 350
+MAX_HITS = 12       # JS locations examined per API
+MAX_VIOLENT = 8     # words taken over by the last-resort extraction
+MAX_CALL_SITES = 3  # wrapper call sites examined per API
+
+STRING_RE = re.compile(r'"([^"\\\n]{2,300})"|\'([^\'\\\n]{2,300})\'|`([^`\\]{2,300})`')
+IDENT_RE = re.compile(r'^[A-Za-z_$][\w$]*$')
+KEY_RE = re.compile(r'^[\w$.\-]+$')
+CONFIG_KEYS = {"url", "method", "data", "params", "body", "query", "form", "headers", "timeout", "baseURL",
+               "responseType", "withCredentials", "dataType", "contentType", "success", "error", "async"}
+PAYLOAD_KEYS = ("data", "params", "body", "query", "form")
+JS_NOISE = {"function", "return", "undefined", "object", "string", "number", "boolean", "length", "prototype",
+            "constructor", "exports", "default", "use", "strict", "this", "null", "true", "false", "then", "catch"}
+POST_CALL_RE = re.compile(r'\bpost\w*\s*\(\s*$', re.I)
+GET_CALL_RE = re.compile(r'\b(?:get|fetch)\w*\s*\(\s*$', re.I)
+FUNC_NAME_RES = [re.compile(p) for p in (
+    r'function\s+([\w$]+)\s*\([^)]*\)\s*\{[^{}]*$',
+    r'([\w$]+)\s*[:=]\s*function\s*\([^)]*\)\s*\{[^{}]*$',
+    r'([\w$]+)\s*[:=]\s*(?:async\s*)?\(?[\w$,\s]*\)?\s*=>\s*\{?[^{}]*$')]
+
+
+# ----------------------------------------------------------------- JS helpers
+def balanced(text, start, opener="{", closer="}"):
+    """Index of the bracket closing ``text[start]``, quote aware; ``-1`` when it never closes."""
+    depth = 0
+    quote = None
+    i = start
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'`":
+            quote = c
+        elif c == opener:
+            depth += 1
+        elif c == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def split_top(body, sep):
+    """Split on ``sep`` outside quotes and brackets."""
+    parts, depth, quote, last, i = [], 0, None, 0, 0
+    while i < len(body):
+        c = body[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'`":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == sep and depth == 0:
+            parts.append(body[last:i])
+            last = i + 1
+        i += 1
+    parts.append(body[last:])
+    return parts
+
+
+def object_pairs(body):
+    """Inner text of an object literal -> ``[(key, value expression)]``."""
+    pairs = []
+    for item in split_top(body, ","):
+        item = item.strip()
+        if not item or item.startswith("...") or item.startswith("["):
+            continue
+        halves = split_top(item, ":")
+        key = halves[0].strip().strip("\"'`")
+        value = key if len(halves) == 1 else ":".join(halves[1:]).strip()  # {id} is shorthand for {id: id}
+        if KEY_RE.match(key):
+            pairs.append((key, value))
+    return pairs
+
+
+def object_at(text, index):
+    """Pairs of the object literal starting at ``text[index] == '{'`` (``None`` when unbalanced)."""
+    end = balanced(text, index)
+    if end < 0:
+        return None
+    return object_pairs(text[index + 1:end])
+
+
+def enclosing_object(text, pos, limit=400):
+    """Index of the ``{`` that encloses ``pos`` (looking back at most ``limit`` characters), or ``-1``."""
+    depth = 0
+    i = pos - 1
+    stop = max(0, pos - limit)
+    while i >= stop:
+        c = text[i]
+        if c == "}":
+            depth += 1
+        elif c == "{":
+            if depth == 0:
+                return i
+            depth -= 1
+        i -= 1
+    return -1
+
+
+def query_pairs(literal):
+    """``/x?a=1&b=`` -> ``[("a", '"1"'), ("b", "b")]``"""
+    if "?" not in literal:
+        return []
+    pairs = []
+    for item in literal.split("?", 1)[1].split("#")[0].split("&"):
+        key, _, value = item.partition("=")
+        if key and KEY_RE.match(key):
+            pairs.append((key, '"%s"' % value if value else key))
+    return pairs
 
 
 class FuzzerParam():
 
-    def creatAlpha(self,num):
-        H = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
-        salt = ''
-        for i in range(num):
-            salt += random.choice(H)
-        return salt
+    def creatAlpha(self, num):
+        return ''.join(random.choices(string.ascii_letters, k=num))
 
-    def creatNum(self,num):
-        H = '0123456789'
-        salt = ''
-        for i in range(num):
-            salt += random.choice(H)
-        return salt
+    def creatNum(self, num):
+        # no leading zero: "0482" would be read back as 482 by most backends
+        return random.choice("123456789") + ''.join(random.choices(string.digits, k=num - 1))
 
     def __init__(self, projectTag):
         self.projectTag = projectTag
-        self.blacklist_param = readConfig.ReadConfig().getValue('FuzzerParam', 'param')[0]
-        self.default_judges = readConfig.ReadConfig().getValue('FuzzerParam', 'default')[0]
+        reader = readConfig.ReadConfig()
+        self.blacklist_param = {w.lower() for w in reader.getList('FuzzerParam', 'param')}
+        self.default_judges = [w.lower() for w in reader.getList('FuzzerParam', 'default')]
         self.log = creatLog().get_logger()
+        self.texts = []
+        self.index = defaultdict(list)  # "last/two segments" -> [(file no, start, end, literal)]
+        self.fileext = ""
 
-    def collect_api_str(self):
-        whole_post_str = ""
-        whole_get_str = ""
-        projectPath = DatabaseType(self.projectTag).getPathfromDB()
-        for parent, dirnames, filenames in os.walk(projectPath, followlinks=True):
-            projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-            connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-            cursor = connect.cursor()
-            connect.isolation_level = None
-            sql = "select * from api_tree where success = 1 or success = 2"
-            cursor.execute(sql)
-            api_list = cursor.fetchall()
-            for api in api_list:
-                api_post_list= ""
-                api_get_list = ""
-                api_id = "§§§" + str(api[0]) + "§§§\n"
-                for filename in filenames:
-                    if filename != self.projectTag + ".db":
-                        filePath = os.path.join(parent, filename)
-                        with open(filePath, "r", encoding="utf-8",errors="ignore") as f:
-                            js_strs = f.readlines()
-                            count = 0
-                            for js_str in js_strs:
-                                count = count + 1
-                                locationInfo = re.search(api[2], js_str)
-                                if locationInfo != None:
-                                    startInfoEnds = js_strs[count-5:count+5]
-                                    startstring = ""
-                                    for startInfoEnd in startInfoEnds:
-                                        startstring = startstring + startInfoEnd
-                                    if "post" in startstring:
-                                        api_post_list = api_post_list + startstring
-                                    else:
-                                        api_get_list = api_get_list + startstring
-                if api_post_list:
-                    whole_post_str = whole_post_str + api_post_list + api_id
-                if api_get_list:
-                    whole_get_str = whole_get_str + api_get_list + api_id
-        whole_str = []
-        whole_str.append(whole_post_str)
-        # with open("post.js","w",encoding="utf-8") as f:
-        #    f.write(whole_post_str)
-        #    f.close()
-        whole_str.append(whole_get_str)
-        # with open("get.js","w",encoding="utf-8") as f:
-        #    f.write(whole_get_str)
-        #    f.close()
-        return whole_str
+    # --------------------------------------------------------------- defaults
+    def default_for(self, name, value):
+        """Value used when the scanner sends this parameter itself."""
+        value = value.strip()
+        literal = re.fullmatch(r'"([^"]*)"|\'([^\']*)\'', value)
+        if literal:
+            return literal.group(1) if literal.group(1) is not None else literal.group(2)
+        if re.fullmatch(r'-?\d+(\.\d+)?', value):
+            return value
+        lowered = name.lower()
+        if any(j in lowered for j in self.default_judges):  # id / num / code ... are looked up as numbers
+            return self.creatNum(3)
+        return self.creatAlpha(3)
+
+    # ------------------------------------------------------------------ index
+    def load(self):
+        """Read every project file once and index the path-looking string literals."""
+        self.texts = []
+        self.index.clear()
+        for file_path in DatabaseType(self.projectTag).projectFiles():
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+            except OSError as e:
+                self.log.error("[Err] %s" % e)
+                continue
+            number = len(self.texts)
+            self.texts.append(text)
+            for m in STRING_RE.finditer(text):
+                literal = m.group(1) or m.group(2) or m.group(3)
+                if "/" not in literal:
+                    continue
+                parts = [p for p in re.split(r"[?#]", literal)[0].split("/") if p]
+                if not parts:
+                    continue
+                entry = (number, m.start(), m.end(), literal)
+                self.index["/".join(parts[-2:])].append(entry)
+                self.index[parts[-1]].append(entry)
+
+    def hits_for(self, api_path):
+        path = api_path.split("?")[0].split("#")[0]
+        parts = [p for p in path.split("/") if p]
+        if not parts:
+            return []
+        if self.fileext and parts[-1].endswith(self.fileext):
+            parts[-1] = parts[-1][:-len(self.fileext)]
+        hits = self.index.get("/".join(parts[-2:])) or self.index.get(parts[-1]) or []
+        return hits[:MAX_HITS]
+
+    # ------------------------------------------------------------- extraction
+    def result_method_1(self, text):
+        """Parameters of a request config such as ``{method:..,url:..,data:{...}}`` -> ``[names, values]``."""
+        names, values = [], []
+        for m in re.finditer(r'\b(?:%s)\s*:\s*\{' % "|".join(PAYLOAD_KEYS), text):
+            for key, value in object_at(text, m.end() - 1) or []:
+                names.append(key)
+                values.append(value)
+            break
+        return [names, values]
+
+    def params_at(self, text, begin, end, literal):
+        """``(kind or None, [(name, value expression)])`` for one URL literal at ``text[begin:end]``."""
+        kind = None
+        pairs = list(query_pairs(literal))
+        before = text[max(0, begin - 60):begin]
+        if POST_CALL_RE.search(before):
+            kind = "post"
+        elif GET_CALL_RE.search(before):
+            kind = "get"
+
+        # {url: "...", method: "...", data: {...}}: the siblings of the literal tell the method and the payload
+        outer = enclosing_object(text, begin)
+        if outer >= 0:
+            siblings = object_at(text, outer)
+            if siblings and any(k in ("url", "method") for k, _ in siblings):
+                for key, value in siblings:
+                    if key == "method":
+                        m = re.fullmatch(r'["\'](\w+)["\']', value)
+                        if m:
+                            kind = "post" if m.group(1).lower() == "post" else "get"
+                    elif key in PAYLOAD_KEYS:
+                        if value.startswith("{") and value.endswith("}"):
+                            pairs.extend(object_pairs(value[1:-1]))
+                        elif IDENT_RE.match(value):
+                            pairs.extend(self.call_site_params(text, outer))
+
+        # call(url, {...}) / call(url, {params: {...}}) / call(url, payloadVariable)
+        after = re.match(r'\s*(?:\+[^,)]*)?,\s*', text[end:end + 200])
+        if after:
+            idx = end + after.end()
+            if text[idx:idx + 1] == "{":
+                inner = object_at(text, idx) or []
+                if any(k in CONFIG_KEYS for k, _ in inner):  # an axios style config: the payload is nested
+                    for key, value in inner:
+                        if key in PAYLOAD_KEYS and value.startswith("{") and value.endswith("}"):
+                            pairs.extend(object_pairs(value[1:-1]))
+                else:
+                    pairs.extend(inner)
+            elif re.match(r'[A-Za-z_$][\w$]*\s*[,)]', text[idx:idx + 80]):
+                pairs.extend(self.call_site_params(text, begin))
+        return kind, pairs
+
+    def call_site_params(self, text, pos):
+        """The payload is a bare variable: use the ``wrapper({...})`` call sites of the enclosing function."""
+        head = text[max(0, pos - 300):pos]
+        name = None
+        for regx in FUNC_NAME_RES:
+            m = regx.search(head)
+            if m:
+                name = m.group(1)
+                break
+        if not name or name in ("function", "return"):
+            return []
+        call = re.compile(r'(?<![\w$.])' + re.escape(name) + r'\s*\(\s*\{')
+        pairs, sites = [], 0
+        for other in self.texts:
+            for m in call.finditer(other):
+                found = object_at(other, m.end() - 1)
+                if found:
+                    pairs.extend(found)
+                    sites += 1
+                    if sites >= MAX_CALL_SITES:
+                        return pairs
+        return pairs
+
+    def violent_method(self, text):
+        """Last resort: quoted plain words around the URL -> ``[names, values]``."""
+        names = []
+        for word in re.findall(r'"([^"]+)', text):
+            lowered = word.lower()
+            if (word.isalpha() and len(word) > 1 and lowered not in self.blacklist_param
+                    and lowered not in JS_NOISE and word not in names):
+                names.append(word)
+        names = names[:MAX_VIOLENT]
+        return [names, [self.creatAlpha(3) for _ in names]]
+
+    # -------------------------------------------------------------- per API
+    def option_for(self, path, success):
+        kinds, params, windows = [], [], []
+        for number, begin, end, literal in self.hits_for(path):
+            text = self.texts[number]
+            kind, pairs = self.params_at(text, begin, end, literal)
+            if kind:
+                kinds.append(kind)
+            params.extend(pairs)
+            windows.append(text[max(0, begin - WINDOW_BEFORE):end + WINDOW_AFTER])
+        kind = "post" if "post" in kinds else ("get" if kinds else ("post" if success == 2 else "get"))
+
+        seen, entries = set(), []
+        for name, value in params:
+            if name not in seen:
+                seen.add(name)
+                entries.append({"name": name, "default": self.default_for(name, value)})
+        if not entries and windows:
+            names, values = self.violent_method("\n".join(windows))
+            entries = [{"name": n, "default": v} for n, v in zip(names, values)]
+        return {"type": kind, "post": entries if kind == "post" else [], "get": entries if kind == "get" else []}
 
     def FuzzerCollect(self):
-        templates_post_str = """
-        {
-            "type": "post",
-            "post": [
-{result_post}
-            ],
-            "get": [
-{result_get}
-            ]
-        }"""
+        options = peek_options()
+        self.fileext = (getattr(options, "filenameextension", None) or "") if options is not None else ""
+        db = DatabaseType(self.projectTag)
         try:
-            whole_str = FuzzerParam(self.projectTag).collect_api_str()
-            self.log.debug("collect_api_str模块正常")
+            self.load()
         except Exception as e:
             self.log.error("[Err] %s" % e)
-        j = 0
-        k = 1
-        for i in range(int((len(whole_str[0].split('§§§'))-1)/2)):
-            sleep(0.1)
-            result_id = whole_str[0].split('§§§')[k]
-            result_post = FuzzerParam(self.projectTag).result_method_1(whole_str[0].split('§§§')[j])
-            j = j + 2
-            k = k + 2
-            if result_post[0]:
-                replace_str_post = ""
-                for c in range(len(result_post[0])):
-                    if "\"" not in result_post[1][c]:
-                        default_value = FuzzerParam(self.projectTag).creatAlpha(3)
-                    else:
-                        default_value = result_post[1][c]
-                        default_value = default_value.replace("\"","")
-                        for default_judge in self.default_judges.split(","):
-                            if default_judge in default_value:
-                                flag = 1
-                                break
-                            else:
-                                flag = 0
-                        if flag:
-                            default_value = FuzzerParam(self.projectTag).creatNum(3)
-                    str = "\t{\n\t\t\"name\":\"" + result_post[0][c] + "\",\n" + "\t\t\"default\":\"" + default_value + "\"\n\t}\n\t,\n"
-                    replace_str_post = replace_str_post + str
-                templates_post_str = templates_post_str.replace("{result_post}", replace_str_post[:-2])
-                projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-                connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-                cursor = connect.cursor()
-                connect.isolation_level = None
-                sql = "UPDATE api_tree set option='%s' where id='%s'"%(templates_post_str,result_id)
-                cursor.execute(sql)
-
-        l = 0
-        m = 1
-        for i in range(int((len(whole_str[1].split('§§§')) - 1) / 2)):
-            result_id = whole_str[1].split('§§§')[m]
-            try:
-                result_get = FuzzerParam(self.projectTag).result_method_1(whole_str[1].split('§§§')[l])
-                self.log.debug("result_method_1正常")
-            except Exception as e:
-                self.log.error("[Err] %s" % e)
-            l = l + 2
-            m = m + 2
-            if result_get[0]:
-                replace_str_get = ""
-                for c in range(len(result_get[0])):
-                    if "\"" not in result_get[1][c]:
-                        default_value = FuzzerParam(self.projectTag).creatAlpha(3)
-                    else:
-                        default_value = result_get[1][c]
-                        default_value = default_value.replace("\"","")
-                        for default_judge in self.default_judges.split(","):
-                            if default_judge in default_value:
-                                flag = 1
-                                break
-                            else:
-                                flag = 0
-                        if flag:
-                            default_value = FuzzerParam(self.projectTag).creatNum(3)
-                    str = "\t{\n\t\t\"name\":\"" + result_get[0][c] + "\",\n" + "\t\t\"default\":\"" + default_value + "\"\n\t}\n\t,\n"
-                    replace_str_get = replace_str_get + str
-                projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-                connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-                cursor = connect.cursor()
-                connect.isolation_level = None
-                sql = "select option from api_tree where id='%s'"%(result_id)
-                cursor.execute(sql)
-                options = cursor.fetchall()
-                for option in options:
-                    if option[0]:
-                        templates_get_str = option[0]
-                        templates_get_str = templates_get_str.replace("{result_get}", replace_str_get[:-2])
-                        sql = "UPDATE api_tree set option='%s' where id='%s'" % (templates_get_str, result_id)
-                    else:
-                        templates_get_str = """
-        {
-            "type": "get",
-            "post": [
-
-            ],
-            "get": [
-{result_get}
-            ]
-        }"""
-                        templates_get_str = templates_get_str.replace("{result_get}", replace_str_get[:-2])
-                        sql = "UPDATE api_tree set option='%s' where id='%s'" % (templates_get_str, result_id)
-                    cursor.execute(sql)
-                else:
-                    for option in options:
-                        if option[0]:
-                            templates_get_str = option[0]
-                            templates_get_str = templates_get_str.replace("{result_get}", "")
-                            sql = "UPDATE api_tree set option='%s' where id='%s'" % (templates_get_str, result_id)
-                    cursor.execute(sql)
-
-        projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-        cursor = connect.cursor()
-        connect.isolation_level = None
-        sql = "select * from api_tree where success = 1 or success = 2"
-        cursor.execute(sql)
-        api_list = cursor.fetchall()
-        templates_post_new_str = """
-{
-    "type": "post",
-    "post": [
-
-    ],
-    "get": [
-
-    ]
-}
-"""
-        for api in api_list:
-            if api[3]:
-                option = api[3]
-                option = option.replace("{result_get}","")
-                sql = "UPDATE api_tree set option='%s' where id='%s'" % (option, api[0])
-                cursor.execute(sql)
-            else:
-                sql = "UPDATE api_tree set option='%s' where id='%s'" % (templates_post_new_str, api[0])
-                cursor.execute(sql)
-
-        sql = "select * from api_tree where success = 1 or success = 2"
-        cursor.execute(sql)
-        api_list = cursor.fetchall()
-        sql = "select * from api_tree where option='%s'" %(templates_post_new_str)
-        cursor.execute(sql)
-        #总共需要暴力提取的数量，可以用这快做进度条
-        num_vio = cursor.fetchall()
-        # print(len(num_vio))
-        num = len(num_vio)
-
-        for n in trange(num):
-            time.sleep(1)
-
-        a=0
-        for api in api_list:
-            option = api[3]
-            if option == templates_post_new_str:
-                a = a + 1
-                templates_post_str = """
-        {
-            "type": "post",
-            "post": [
-{result_post}
-            ],
-            "get": [
-{result_get}
-            ]
-        }"""
-                whole_str = FuzzerParam(self.projectTag).collect_api_str()
-                j = 0
-                k = 1
-                for i in range(int((len(whole_str[0].split('§§§')) - 1) / 2)):
-                    result_id = int(whole_str[0].split('§§§')[k])
-                    try:
-                        result_post = FuzzerParam(self.projectTag).violent_method(whole_str[0].split('§§§')[j])
-                        self.log.debug("暴力提取模块正常——post")
-                    except Exception as e:
-                        self.log.error("[Err] %s" % e)
-                    j = j + 2
-                    k = k + 2
-                    if result_id == int(api[0]):
-                        if result_post[0]:
-                            replace_str_post = ""
-                            for j in range(len(result_post[0])):
-                                default_value = result_post[1][j]
-                                str = "\t{\n\t\t\"name\":\"" + result_post[0][j] + "\",\n" + "\t\t\"default\":\"" + default_value + "\"\n\t}\n\t,\n"
-                                replace_str_post = replace_str_post + str
-                            templates_post_str = templates_post_str.replace("{result_post}", replace_str_post[:-2])
-                            projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-                            connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-                            cursor = connect.cursor()
-                            connect.isolation_level = None
-                            sql = "UPDATE api_tree set option='%s' where id='%s'" % (templates_post_str, result_id)
-                            cursor.execute(sql)
-                        break
-                l = 0
-                m = 1
-                for i in range(int((len(whole_str[1].split('§§§')) - 1) / 2)):
-                    result_id = int(whole_str[1].split('§§§')[m])
-                    try:
-                        result_get = FuzzerParam(self.projectTag).violent_method(whole_str[1].split('§§§')[l])
-                        self.log.debug("暴力提取模块正常——get")
-                    except Exception as e:
-                        self.log.error("[Err] %s" % e)
-                    l = l + 2
-                    m = m + 2
-                    if result_id == int(api[0]):
-                        if result_get[0]:
-                            replace_str_get = ""
-                            for j in range(len(result_get[0])):
-                                default_value = result_get[1][j]
-                                str = "\t{\n\t\t\"name\":\"" + result_get[0][j] + "\",\n" + "\t\t\"default\":\"" + default_value + "\"\n\t}\n\t,\n"
-                                replace_str_get = replace_str_get + str
-                            projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-                            connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-                            cursor = connect.cursor()
-                            connect.isolation_level = None
-                            sql = "select option from api_tree where id='%s'" % (result_id)
-                            cursor.execute(sql)
-                            options = cursor.fetchall()
-                            for option in options:
-                                new_str = json.loads(option[0].replace("{result_get}",""))
-                                if new_str["post"]:
-                                    templates_get_str = option[0]
-                                    templates_get_str = templates_get_str.replace("{result_get}", replace_str_get[:-2])
-                                    sql = "UPDATE api_tree set option='%s' where id='%s'" % (templates_get_str, result_id)
-                                else:
-                                    templates_get_str = """
-    {
-        "type": "get",
-        "post": [
-
-        ],
-        "get": [
-{result_get}
-        ]
-    }"""
-                                    templates_get_str = templates_get_str.replace("{result_get}", replace_str_get[:-2])
-                                    sql = "UPDATE api_tree set option='%s' where id='%s'" % (templates_get_str, result_id)
-                                cursor.execute(sql)
-                        else:
-                            projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-                            connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-                            cursor = connect.cursor()
-                            connect.isolation_level = None
-                            sql = "select option from api_tree where id='%s'" % (result_id)
-                            cursor.execute(sql)
-                            options = cursor.fetchall()
-                            for option in options:
-                                new_str = json.loads(option[0].replace("{result_get}", ""))
-                                new_str = json.dumps(new_str).replace("\'","\"")
-                                sql = "UPDATE api_tree set option='%s' where id='%s'" % (new_str, result_id)
-                                cursor.execute(sql)
-
-                        break
-
-        projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-        cursor = connect.cursor()
-        connect.isolation_level = None
-        sql = "select * from api_tree where success = 1 or success = 2"
-        cursor.execute(sql)
-        api_list = cursor.fetchall()
-        for api in api_list:
-            option = api[3]
-            option = option.replace("{result_get}","").replace("{result_post}","")
-            sql = "UPDATE api_tree set option='%s' where id='%s'" % (option, api[0])
-            cursor.execute(sql)
-
-    def result_method_1(self,str):
-        result_key_list = []
-        result_value_list = []
-        regxs_1 = r'method\:.*?\,url\:.*?\,data\:({.*?})'
-        if re.findall(regxs_1, str, re.S):
-            result_json = re.findall(regxs_1, str, re.S)[0].replace(" ", "").replace("\n", "").replace("{", "").replace("\t",                                                                                                         "")
-            regx_key = r'(.*?)\:.*?\,|(.*?)\:.*?\}'
-            result_keys = re.findall(regx_key, result_json, re.S)
-            for result_key in result_keys:
-                if result_key[0] != "":
-                    result_key_list.append(result_key[0])
-                if result_key[1] != "":
-                    result_key_list.append(result_key[1])
-            regx_value = r'\:(.*?)\,|\:(.*?)\}'
-            result_values = re.findall(regx_value, result_json, re.S)
-            for para in result_values:
-                if para[0] != '':
-                    result_value_list.append(para[0])
-                if para[1] != '':
-                    result_value_list.append(para[1])
-
-        # regxs_2 = r""
-        # if re.findall(regxs_2,str,re.S):
-        #      result_json =
-
-        result_list = [result_key_list,result_value_list]
-        return result_list
-
-    def violent_method(self,str):
-        violent_regx = r'(?isu)"([^"]+)'
-        results = re.findall(violent_regx, str)
-        result_key_list = []
-        result_value_list =[]
-        for result in results:
-            if result.isalpha():
-                for black_list in self.blacklist_param.split(","):
-                    if result not in black_list:
-                        flag = 1
-                    else:
-                        flag = 0
-                        break
-                if flag:
-                    result_key_list.append(result)
-        result_key_list = list(set(result_key_list))
-        for i in range(len(result_key_list)):
-            result_value_list.append(FuzzerParam(self.projectTag).creatAlpha(3))
-        result_list = [result_key_list,result_value_list]
-        return result_list
+            return
+        apis = db.liveApis()
+        with db.db().transaction():
+            for api in apis:
+                try:
+                    option = self.option_for(api["path"], api["success"])
+                except Exception as e:  # one odd file must not cost the other APIs their parameters
+                    self.log.error("[Err] %s" % e)
+                    option = {"type": "post" if api["success"] == 2 else "get", "post": [], "get": []}
+                db.setApiOption(api["id"], json.dumps(option, indent=4, ensure_ascii=False))
+        self.log.debug("FuzzerParam: %d APIs processed" % len(apis))

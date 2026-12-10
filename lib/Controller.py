@@ -2,6 +2,9 @@
 # -*- encoding: utf-8 -*-
 
 import os
+
+import requests
+
 from lib.ParseJs import ParseJs
 from lib.vulnTest import vulnTest
 from lib.common.utils import Utils
@@ -16,8 +19,13 @@ from lib.Recoverspilt import RecoverSpilt
 from lib.CreateReport import CreateReport
 from lib.getApiResponse import ApiResponse
 from lib.LoadExtensions import loadExtensions
-from lib.reports.CreatWord import Docx_replace
-from lib.common.CreatLog import creatLog,log_name,logs
+from lib.reports.stats import vuln_stats
+from lib.common import paths
+from lib.common.CreatLog import creatLog, log_name, logs
+
+
+class TargetUnreachable(Exception):
+    """The start page of the target could not be fetched at all."""
 
 
 class Project():
@@ -26,62 +34,83 @@ class Project():
         self.url = url
         self.codes = {}
         self.options = options
+        self.log = creatLog().get_logger()
+
+    def collectResponses(self, db, responder):
+        """Fetch the response text of every API that answered (default: GET, 405/401 ones with POST)."""
+        sendtype = (self.options.sendtype or "").upper()
+        cached = responder.texts
+
+        def get_texts(urls):
+            # the probe already downloaded these pages: only ask again for what is missing
+            texts = {u: cached[u] for u in urls if u in cached}
+            missing = [u for u in urls if u not in cached]
+            if missing:
+                texts.update(ApiText(missing, self.options).run())
+            return texts
+
+        if sendtype == "GET":
+            texts = get_texts(db.allPathFromDB())
+            db.updatePathsMethod(1)
+            db.insertTextFromDB(texts)
+        elif sendtype == "POST":
+            texts = PostApiText(db.allPathFromDB(), self.options).run()
+            db.updatePathsMethod(2)
+            db.insertTextFromDB(texts)
+        else:
+            get_results = get_texts(db.sucesssPathFromDB())
+            post_paths = db.wrongMethodFromDB()  # 获取post请求的path
+            if post_paths:
+                db.insertTextFromDB(PostApiText(post_paths, self.options).run())
+            db.insertTextFromDB(get_results)
 
     def parseStart(self):
+        log = self.log
         projectTag = logs
-        if self.options.silent != None:
+        if self.options.silent is not None:
             print("[TAG]" + projectTag)
-        DatabaseType(projectTag).createDatabase()
-        ParseJs(projectTag, self.url, self.options).parseJsStart()
-        path_log = os.path.abspath(log_name)
-        path_db = os.path.abspath(DatabaseType(projectTag).getPathfromDB() + projectTag + ".db")
-        creatLog().get_logger().info("[!] " + Utils().getMyWord("{db_path}") + path_db)  #显示数据库文件路径
-        creatLog().get_logger().info("[!] " + Utils().getMyWord("{log_path}") + path_log) #显示log文件路径
-        checkResult = CheckPacker(projectTag, self.url, self.options).checkStart()
-        if checkResult == 1 or checkResult == 777: #打包器检测模块
-            if checkResult != 777: #确保检测报错也能运行
-                creatLog().get_logger().info("[!] " + Utils().getMyWord("{check_pack_s}"))
+        db = DatabaseType(projectTag)
+        db.createDatabase()
+        parser = ParseJs(projectTag, self.url, self.options)
+        try:
+            parser.parseJsStart()
+        except requests.RequestException as e:
+            raise TargetUnreachable("%s: %s" % (self.url, e))
+        path_log = paths.work(*log_name.split(os.sep))
+        path_db = os.path.abspath(db.getPathfromDB() + projectTag + ".db")
+        log.info("[!] " + Utils().getMyWord("{db_path}") + path_db)  # 显示数据库文件路径
+        log.info("[!] " + Utils().getMyWord("{log_path}") + path_log)  # 显示log文件路径
+        checkResult = CheckPacker(projectTag, self.url, self.options, parser.html).checkStart()
+        if checkResult == 1 or checkResult == 777:  # 打包器检测模块
+            if checkResult != 777:  # 确保检测报错也能运行
+                log.info("[!] " + Utils().getMyWord("{check_pack_s}"))
             RecoverSpilt(projectTag, self.options).recoverStart()
         else:
-            creatLog().get_logger().info("[!] " + Utils().getMyWord("{check_pack_f}"))
+            log.info("[!] " + Utils().getMyWord("{check_pack_f}"))
         Apicollect(projectTag, self.options).apireCoverStart()
-        apis = DatabaseType(projectTag).apiPathFromDB()  # 从数据库中提取出来的api
-        self.codes = ApiResponse(apis,self.options).run()
-        DatabaseType(projectTag).insertResultFrom(self.codes)
-        if self.options.sendtype == "GET" or self.options.sendtype == "get":
-            allPaths = DatabaseType(projectTag).allPathFromDB()
-            getTexts = ApiText(allPaths,self.options).run()    # 对get请求进行一个获取返回包
-            DatabaseType(projectTag).updatePathsMethod(1)
-            DatabaseType(projectTag).insertTextFromDB(getTexts)
-        elif self.options.sendtype == "POST" or self.options.sendtype == "post":
-            allPaths = DatabaseType(projectTag).allPathFromDB()
-            postTexts = PostApiText(allPaths,self.options).run()
-            DatabaseType(projectTag).updatePathsMethod(2)
-            DatabaseType(projectTag).insertTextFromDB(postTexts)
-        else:
-            getPaths = DatabaseType(projectTag).sucesssPathFromDB()   # 获取get请求的path
-            getTexts = ApiText(getPaths,self.options).run()    # 对get请求进行一个获取返回包
-            postPaths = DatabaseType(projectTag).wrongMethodFromDB()  # 获取post请求的path
-            if len(postPaths) != 0:
-                postTexts = PostApiText(postPaths,self.options).run()
-                DatabaseType(projectTag).insertTextFromDB(postTexts)
-            DatabaseType(projectTag).insertTextFromDB(getTexts)
+        responder = ApiResponse(db.apiPathFromDB(), self.options)
+        self.codes = responder.run()
+        db.insertResultFrom(self.codes)
+        self.collectResponses(db, responder)
         if self.options.type == "adv":
-            creatLog().get_logger().info("[!] " + Utils().getMyWord("{adv_start}"))
-            creatLog().get_logger().info(Utils().tellTime() + Utils().getMyWord("{beauty_js}"))
-            BeautyJs(projectTag).rewrite_js()
-            creatLog().get_logger().info(Utils().tellTime() + Utils().getMyWord("{fuzzer_param}"))
+            log.info("[!] " + Utils().getMyWord("{adv_start}"))
+            log.info(Utils().tellTime() + Utils().getMyWord("{fuzzer_param}"))
             FuzzerParam(projectTag).FuzzerCollect()
-        creatLog().get_logger().info(Utils().tellTime() + Utils().getMyWord("{response_end}"))
-        vulnTest(projectTag,self.options).testStart(self.url)
+            log.info(Utils().tellTime() + Utils().getMyWord("{beauty_js}"))
+            BeautyJs(projectTag).rewrite_js()  # (after the parameter extraction: it works on the pristine code)
+        log.info(Utils().tellTime() + Utils().getMyWord("{response_end}"))
+        tests = vulnTest(projectTag, self.options)
+        tests.testStart(self.url)
         if self.options.type == "adv":
-            vulnTest(projectTag,self.options).advtestStart(self.options)
+            tests.advtestStart(self.options)
         if self.options.ext == "on":
-            creatLog().get_logger().info("[+] " + Utils().getMyWord("{ext_start}"))
-            loadExtensions(projectTag,self.options).runExt()
-            creatLog().get_logger().info("[-] " + Utils().getMyWord("{ext_end}"))
-        vuln_num = Docx_replace(projectTag).vuln_judge()
-        co_vuln_num = vuln_num[1] + vuln_num[2] + vuln_num[3]
-        creatLog().get_logger().info("[!] " + Utils().getMyWord("{co_discovery}") + str(co_vuln_num) + Utils().getMyWord("{effective_vuln}") + ": " + Utils().getMyWord("{r_l_h}") + str(vuln_num[1]) + Utils().getMyWord("{ge}") + ", " + Utils().getMyWord("{r_l_m}") + str(vuln_num[2]) + Utils().getMyWord("{ge}") + ", " + Utils().getMyWord("{r_l_l}") + str(vuln_num[3]) + Utils().getMyWord("{ge}"))
+            log.info("[+] " + Utils().getMyWord("{ext_start}"))
+            loadExtensions(projectTag, self.options).runExt()
+            log.info("[-] " + Utils().getMyWord("{ext_end}"))
+        stats = vuln_stats(projectTag)
+        log.info("[!] " + Utils().getMyWord("{co_discovery}") + str(stats.total) + Utils().getMyWord("{effective_vuln}") +
+                 ": " + Utils().getMyWord("{r_l_h}") + str(stats.high) + Utils().getMyWord("{ge}") +
+                 ", " + Utils().getMyWord("{r_l_m}") + str(stats.medium) + Utils().getMyWord("{ge}") +
+                 ", " + Utils().getMyWord("{r_l_l}") + str(stats.low) + Utils().getMyWord("{ge}"))
         CreateReport(projectTag).create_repoter()
-        creatLog().get_logger().info("[-] " + Utils().getMyWord("{all_end}"))
+        log.info("[-] " + Utils().getMyWord("{all_end}"))
