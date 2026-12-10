@@ -1,10 +1,17 @@
 # !/usr/bin/env python3
 # -*- encoding: utf-8 -*-
+"""Unauthenticated access: does a live API answer without ever saying "please log in"?
 
-import os,re,sqlite3
+For every API that answered (success 1/2) the stored response text is checked against two
+word lists from config.ini: ``resultFilter`` (any hit means the response IS an auth
+rejection, so the API is not a finding) and ``unauth_not_sure`` (a hit here means the
+response looks like a generic error rather than real data, so the finding is marked
+"not certain" - ``sure=2`` - instead of confirmed - ``sure=1``).
+"""
+
 from lib.common import readConfig
-from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
+from lib.Database import DatabaseType
 
 
 class UnAuthTest():
@@ -12,49 +19,21 @@ class UnAuthTest():
     def __init__(self, projectTag):
         self.projectTag = projectTag
         self.api_UnAuth_result = []
-        self.resultFilters = readConfig.ReadConfig().getValue('vulnTest', 'resultFilter')[0]
-        self.unauth_not_sure = readConfig.ReadConfig().getValue('vulnTest', 'unauth_not_sure')[0]
+        self.resultFilters = readConfig.ReadConfig().getList('vulnTest', 'resultFilter')
+        self.unauth_not_sure = readConfig.ReadConfig().getList('vulnTest', 'unauth_not_sure')
         self.log = creatLog().get_logger()
 
     def apiUnAuthTest(self):
-        try:
-            projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-            connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-            cursor = connect.cursor()
-            connect.isolation_level = None
-            sql = "select * from api_tree where success = 1 or success = 2"
-            cursor.execute(sql)
-            apiTreeInfo = cursor.fetchall()
-            for apiInfo in apiTreeInfo:
-                for resultFilter in self.resultFilters.split(","):
-                    try:
-                        if resultFilter not in apiInfo[4]:
-                            flag = 1
-                        else:
-                            flag = 0
-                            break
-                    except:
-                        flag = 0
-                if flag:
-                    # print(apiInfo[4])
-                    self.api_UnAuth_result.append(apiInfo[4])
-                    sql = "select from_js from api_tree where id=('%s')" % apiInfo[0]
-                    cursor.execute(sql)
-                    js_id = cursor.fetchone()
-                    for unauth_not_sure in self.unauth_not_sure.split(","):
-                        if unauth_not_sure not in apiInfo[4]:
-                            flag = 1
-                        else:
-                            flag = 0
-                            break
-                    if flag:
-                        sql = "insert into vuln(api_id,js_id,response_b,sure,type) values ('%s','%s','%s','%s','unAuth')" % (
-                            apiInfo[0], js_id[0], apiInfo[4], 1)
-                    else:
-                        sql = "insert into vuln(api_id,js_id,response_b,sure,type) values ('%s','%s','%s','%s','unAuth')" % (
-                            apiInfo[0], js_id[0], apiInfo[4], 2)
-                    cursor.execute(sql)
-
-            connect.close()
-        except Exception as e:
-            self.log.error("[Err] %s" % e)
+        db = DatabaseType(self.projectTag)
+        for api in db.liveApis():
+            result = api["result"]
+            if not result:  # no response body stored (e.g. page filtered out) -> nothing to judge
+                continue
+            if any(word in result for word in self.resultFilters):  # looks like an auth rejection
+                continue
+            self.api_UnAuth_result.append(result)
+            sure = 2 if any(word in result for word in self.unauth_not_sure) else 1
+            try:
+                db.addVuln('unAuth', api["id"], api["from_js"], response_b=result, sure=sure)
+            except Exception as e:
+                self.log.error("[Err] %s" % e)

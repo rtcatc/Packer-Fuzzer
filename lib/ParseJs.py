@@ -13,7 +13,9 @@ from lib.common.CreatLog import creatLog
 from lib.common.http import HttpClient
 from lib.common.utils import Utils
 
-SCRIPT_SRC_RE = re.compile(r'src=\"(.*?)\.js')
+# ``document.write('<script src="x.js?v=1">')`` inside an inline script; the old ``src="(.*?)\.js`` happily
+# swallowed everything up to the next ".js" in the code, e.g. a "cdn" variable name -> the host "cdn.js"
+SCRIPT_SRC_RE = re.compile(r'src=\\?["\']([^"\'\s<>\\]+?\.js)(?:\?[^"\'\s<>\\]*)?\\?["\']')
 
 
 def page_base_url(url):
@@ -110,8 +112,7 @@ class ParseJs():  # 获取js进行提取
                 continue
             inline.append(content)
             for src in SCRIPT_SRC_RE.findall(content):  # document.write('<script src="x.js">')
-                if src:
-                    self.jsPathList.append(src + ".js")
+                self.jsPathList.append(src)
         if inline:
             DownloadJs(self.jsRealPaths, self.options).creatInsideJs(
                 self.projectTag, self.domain, "\n".join(inline), self.url)

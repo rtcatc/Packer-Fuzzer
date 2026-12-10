@@ -13,21 +13,50 @@ from lib.Database import DatabaseType
 
 SEP = "§§§"  # api path §§§ file it came from
 
+# Every capture is "no quote inside", never ``.*?``: on a minified bundle (one line, several MB) a lazy
+# dot that has to hunt for its terminator makes each failed start scan the whole rest of the line, which
+# is quadratic.  A partial capture such as ``"/a/"+id+"/b"`` -> ``/a/`` is also a better result than the
+# whole expression the lazy form used to return.
 API_REGEXES = [re.compile(r) for r in (
-    r'\w\.get\(\"(.*?)\"\,',
-    r'\w\.post\(\"(.*?)\"\,',
-    r'\w\.post\(\"(.*?)\"',
-    r'\w\.get\(\"(.*?)\"',
-    r'\w\+\"(.*?)\"\,',
-    r'\:{url\:\"(.*?)\"\,',
-    r'return\s.*?\[\".\"\]\.post\(\"(.*?)\"',
-    r'return\s.*?\[\".\"\]\.get\(\"(.*?)\"')]
+    r'\w\.get\(\"([^\"]*)\"\,',
+    r'\w\.post\(\"([^\"]*)\"\,',
+    r'\w\.post\(\"([^\"]*)\"',
+    r'\w\.get\(\"([^\"]*)\"',
+    r'\w\+\"([^\"]*)\"\,',
+    r'\:{url\:\"([^\"]*)\"\,',
+    r'return\s[^;]{0,120}?\[\".\"\]\.post\(\"([^\"]*)\"',
+    r'return\s[^;]{0,120}?\[\".\"\]\.get\(\"([^\"]*)\"')]
 BASE_URL_REGEXES = [re.compile(r) for r in (
-    r'url.?\s?\:\s?\"(.*?)\"',
-    r'url.?\s?\+\s?\"(.*?)\"',
-    r'url.?\s?\=\s?\"(.*?)\"',
-    r'host\s?\:\s?\"(.*?)\"')]
+    r'url.?\s?\:\s?\"([^\"]*)\"',
+    r'url.?\s?\+\s?\"([^\"]*)\"',
+    r'url.?\s?\=\s?\"([^\"]*)\"',
+    r'host\s?\:\s?\"([^\"]*)\"')]
 VIOLENT_REGEX = re.compile(r'"([^"]+)')
+
+# strings that contain a slash but are certainly not request paths
+MIME_RE = re.compile(
+    r'^(?:application|text|image|audio|video|multipart|font|message|model)/'
+    r'(?:x-[\w.+-]+|[\w.-]+\+[\w.-]+|json|xml|html|plain|css|csv|javascript|ecmascript|octet-stream|form-data|'
+    r'mixed|related|alternative|pdf|zip|gzip|png|jpe?g|gif|webp|bmp|tiff|avif|svg|mpeg|mp4|ogg|wav|webm|'
+    r'woff2?|ttf|otf|eot|markdown|calendar|event-stream|\*)$|^x/[\w-]+$', re.I)
+DATE_FORMAT_RE = re.compile(r'^(?:[YMDHhmsdyaA]{1,4}[/.:-]){1,2}[YMDHhmsdyaA]{1,4}$')
+# whitespace, regex / markup / quoting characters, and CJK or full-width text (UI labels like "展开/折叠")
+NOT_PATH_CHARS = re.compile(r'[\s\\<>|^()\[\]*,;"\'`\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]')
+MAX_API_LENGTH = 200
+
+
+def is_plausible_api(path):
+    """False for strings that merely contain a slash: MIME types, ``//``, regex or date-format fragments..."""
+    if not path or len(path) > MAX_API_LENGTH:
+        return False
+    if path.startswith(("data:", "javascript:", "blob:", "#")):
+        return False
+    if not re.search(r'[A-Za-z0-9_]', path):  # "/", "//", "/./", "/$", "/&"
+        return False
+    if NOT_PATH_CHARS.search(path) or MIME_RE.match(path) or DATE_FORMAT_RE.match(path):
+        return False
+    return True
+
 
 MIN_APIS_BEFORE_VIOLENT = 30  # fewer regex hits than this switches the brute-force extraction on automatically
 SILENT_BASE_LIMIT = 2         # silent mode: keep "/" and the most frequent guess
@@ -72,7 +101,7 @@ class Apicollect():
         found = []
         for regx in API_REGEXES:
             for api_path in regx.findall(text):
-                if api_path == '' or '/' not in api_path:
+                if '/' not in api_path or not is_plausible_api(api_path):
                     continue
                 if self.is_clean(api_path):
                     found.append(api_path)
@@ -85,7 +114,7 @@ class Apicollect():
         found = []
         for regx in API_REGEXES:
             for api_path in regx.findall(api_str):
-                if api_path != '' and '/' in api_path and self.is_clean(api_path):
+                if '/' in api_path and is_plausible_api(api_path) and self.is_clean(api_path):
                     found.append(api_path)
         if filePath is not None:
             for api_path in found:
@@ -95,7 +124,7 @@ class Apicollect():
     def extract_violent(self, text):
         """Every double quoted string that looks like a path."""
         return [s for s in VIOLENT_REGEX.findall(text)
-                if '/' in s and s != "/" and self.is_clean(s)]
+                if '/' in s and is_plausible_api(s) and self.is_clean(s)]
 
     def extract_base_urls(self, text):
         found = []

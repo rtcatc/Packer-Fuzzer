@@ -1,59 +1,63 @@
 # !/usr/bin/env python3
 # -*- encoding: utf-8 -*-
+"""Sensitive strings left in the downloaded JS (API keys, tokens, private key headers, ...).
 
-import os,re,sqlite3
+``config.ini``'s ``[infoTest] info`` is a list of ``marker§§§label`` pairs; each marker is
+looked for as ``marker\\s?[=:]\\s?['"](value)['"]`` and every match is reported unless the
+captured value trips the ``infoFilter`` word list (placeholders such as ``xxx``, or a line
+that is itself a comment/error string rather than a real secret).
+"""
+
+import os
+import re
+
 from lib.common import readConfig
-from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
+from lib.Database import DatabaseType, NO_API
+
+SNIPPET_RADIUS = 77
 
 
 class InfoTest():
 
     def __init__(self, projectTag):
         self.projectTag = projectTag
-        self.info_Test = readConfig.ReadConfig().getValue('infoTest', 'info')[0]
+        reader = readConfig.ReadConfig()
+        self.markers = [tuple(item.split("§§§", 1)) for item in reader.getList('infoTest', 'info')]
+        self.info_filters = reader.getList('infoTest', 'infoFilter')
         self.log = creatLog().get_logger()
-        self.info_filters = readConfig.ReadConfig().getValue('infoTest', 'infoFilter')[0]
 
+    def findings(self, text):
+        """``[(value, snippet, label)]`` for every marker that matches ``text`` and is not filtered out."""
+        found = []
+        for marker, label in self.markers:
+            regex = re.compile(re.escape(marker) + r"""\s?[=:]\s?['"](.*?)['"]""")
+            m = regex.search(text)
+            if not m:
+                continue
+            value = m.group(1)
+            if not value or any(word in value for word in self.info_filters):
+                continue
+            start = m.start()
+            snippet = text[max(0, start - SNIPPET_RADIUS):start + SNIPPET_RADIUS].replace("'", '"')
+            found.append((value, snippet, label))
+        return found
 
     def startInfoTest(self):
-        projectPath = DatabaseType(self.projectTag).getPathfromDB()
-        for parent, dirnames, filenames in os.walk(projectPath, followlinks=True):
-            for filename in filenames:
-                if filename != self.projectTag + ".db":
-                    filePath = os.path.join(parent, filename)
-                    with open(filePath, "r", encoding="utf-8",errors="ignore") as jsPath:
-                        js_str = jsPath.read()
-                        tag = 1
-                        for infoTest in self.info_Test.split(","):
-                            info_re = infoTest.split("§§§")[0]
-                            infoTest_re = info_re + r"\s?[=\:]\s?['\"](.*?)['\"]"
-                            info_strs = re.findall(infoTest_re,js_str)
-                            location_info = re.search(infoTest_re, js_str)
-                            infoRe = infoTest.split("§§§")[0]
-                            infoTestRe = infoRe + r"\s?[=\:]\s?['\"](.*?)['\"]"
-                            infoLast = infoTest.split("§§§")[1]
-                            infoStr = re.findall(infoTestRe, js_str)
-                            locationInfo = re.search(infoTestRe, js_str)
-                            if len(infoStr) != 0:
-                                for value in self.info_filters.split(','):
-                                    if value in str(infoStr[0]):
-                                        tag = 0
-                            if locationInfo != None and tag == 1:
-                                startInfo = locationInfo.span()[0]
-                                startInfoEnd = js_str[startInfo - 77:startInfo + 77].replace("\'", "\"")
-                                projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-                                connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-                                cursor = connect.cursor()
-                                connect.isolation_level = None
-                                if infoStr[0] and tag == 1:
-                                    try:
-                                        jsId = DatabaseType(self.projectTag).getJsIDFromDB(filename, projectPath)
-                                        sql = "insert into vuln(api_id,js_id,response_b,response_h,sure,type,des) values ('" + str(
-                                            7777777) + "','" + str(jsId) + "','" + str(infoStr[0]) + "','" + str(
-                                            startInfoEnd) + "','" + str(1) + "','" + "INFO" + "','" + str(infoLast) + "')"
-                                        cursor.execute(sql)
-                                        connect.close()
-                                    except Exception as e:
-                                        self.log.error("[Err] %s" % e)
-                        jsPath.close()
+        db = DatabaseType(self.projectTag)
+        for file_path in db.projectFiles():
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+            except OSError as e:
+                self.log.error("[Err] %s" % e)
+                continue
+            findings = self.findings(text)
+            if not findings:
+                continue
+            js_id = db.getJsIDFromDB(os.path.basename(file_path))
+            for value, snippet, label in findings:
+                try:
+                    db.addVuln('INFO', NO_API, js_id, response_b=value, response_h=snippet, des=label)
+                except Exception as e:
+                    self.log.error("[Err] %s" % e)

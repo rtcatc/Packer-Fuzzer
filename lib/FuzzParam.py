@@ -31,8 +31,6 @@ from lib.common.CreatLog import creatLog
 from lib.common.cmdline import peek_options
 from lib.Database import DatabaseType
 
-WINDOW_BEFORE = 250
-WINDOW_AFTER = 350
 MAX_HITS = 12       # JS locations examined per API
 MAX_VIOLENT = 8     # words taken over by the last-resort extraction
 MAX_CALL_SITES = 3  # wrapper call sites examined per API
@@ -44,7 +42,14 @@ CONFIG_KEYS = {"url", "method", "data", "params", "body", "query", "form", "head
                "responseType", "withCredentials", "dataType", "contentType", "success", "error", "async"}
 PAYLOAD_KEYS = ("data", "params", "body", "query", "form")
 JS_NOISE = {"function", "return", "undefined", "object", "string", "number", "boolean", "length", "prototype",
-            "constructor", "exports", "default", "use", "strict", "this", "null", "true", "false", "then", "catch"}
+            "constructor", "exports", "default", "use", "strict", "this", "null", "true", "false", "then", "catch",
+            # Vue / React render options: the keys of ``h("a", {attrs: {href: "/x"}})`` are not request parameters
+            "attrs", "domprops", "staticclass", "staticstyle", "nativeon", "scopedslots", "slot", "refinfor"}
+# calls whose arguments describe markup or module loading, never an HTTP request
+NON_REQUEST_CALLEES = {"h", "createElement", "createVNode", "createElementVNode", "createElementBlock", "_c", "_h",
+                       "_jsx", "_jsxs", "jsx", "jsxs", "require", "import", "t", "$t", "setAttribute", "getAttribute",
+                       "querySelector", "querySelectorAll", "addEventListener", "removeEventListener", "log", "warn",
+                       "error", "info", "debug"}
 POST_CALL_RE = re.compile(r'\bpost\w*\s*\(\s*$', re.I)
 GET_CALL_RE = re.compile(r'\b(?:get|fetch)\w*\s*\(\s*$', re.I)
 FUNC_NAME_RES = [re.compile(p) for p in (
@@ -143,6 +148,30 @@ def enclosing_object(text, pos, limit=400):
     return -1
 
 
+def enclosing_call(text, pos, limit=300):
+    """The ``( ... )`` argument list that contains ``pos`` (``None`` when there is no such call nearby,
+    or when the call is a markup / logging call and not a request)."""
+    depth = 0
+    i = pos - 1
+    stop = max(0, pos - limit)
+    while i >= stop:
+        c = text[i]
+        if c == ")":
+            depth += 1
+        elif c == "(":
+            if depth == 0:
+                end = balanced(text, i, "(", ")")
+                if end <= 0:
+                    return None
+                callee = re.search(r'([\w$]+)\s*$', text[max(0, i - 40):i])
+                if callee and callee.group(1) in NON_REQUEST_CALLEES:
+                    return None
+                return text[i:end + 1]
+            depth -= 1
+        i -= 1
+    return None
+
+
 def query_pairs(literal):
     """``/x?a=1&b=`` -> ``[("a", '"1"'), ("b", "b")]``"""
     if "?" not in literal:
@@ -235,8 +264,14 @@ class FuzzerParam():
         return [names, values]
 
     def params_at(self, text, begin, end, literal):
-        """``(kind or None, [(name, value expression)])`` for one URL literal at ``text[begin:end]``."""
+        """``(kind or None, [(name, value expression)], structured, segment)`` for the URL literal at ``text[begin:end]``.
+
+        ``structured`` is true when the call spells its payload out (even as an empty ``{}``), in which
+        case "no parameters" is a fact and not a gap to be filled by guessing.  ``segment`` is the
+        code of the call itself, used for the last-resort word extraction.
+        """
         kind = None
+        structured = "?" in literal
         pairs = list(query_pairs(literal))
         before = text[max(0, begin - 60):begin]
         if POST_CALL_RE.search(before):
@@ -256,6 +291,7 @@ class FuzzerParam():
                             kind = "post" if m.group(1).lower() == "post" else "get"
                     elif key in PAYLOAD_KEYS:
                         if value.startswith("{") and value.endswith("}"):
+                            structured = True
                             pairs.extend(object_pairs(value[1:-1]))
                         elif IDENT_RE.match(value):
                             pairs.extend(self.call_site_params(text, outer))
@@ -269,12 +305,20 @@ class FuzzerParam():
                 if any(k in CONFIG_KEYS for k, _ in inner):  # an axios style config: the payload is nested
                     for key, value in inner:
                         if key in PAYLOAD_KEYS and value.startswith("{") and value.endswith("}"):
+                            structured = True
                             pairs.extend(object_pairs(value[1:-1]))
                 else:
+                    structured = True
                     pairs.extend(inner)
             elif re.match(r'[A-Za-z_$][\w$]*\s*[,)]', text[idx:idx + 80]):
                 pairs.extend(self.call_site_params(text, begin))
-        return kind, pairs
+        if pairs:
+            structured = True
+        # Last-resort word extraction only looks inside a request-like call.  A path that is not an argument
+        # of any call is data (a sidebar config, a route table, an i18n message) and its neighbours are not
+        # parameters: ``{text: "x", link: "/guide/", children: [...]}`` used to yield link/text/children.
+        segment = enclosing_call(text, begin)
+        return kind, pairs, structured, segment
 
     def call_site_params(self, text, pos):
         """The payload is a bare variable: use the ``wrapper({...})`` call sites of the enclosing function."""
@@ -300,26 +344,31 @@ class FuzzerParam():
         return pairs
 
     def violent_method(self, text):
-        """Last resort: quoted plain words around the URL -> ``[names, values]``."""
+        """Last resort: quoted object keys (``"id":``) inside the call -> ``[names, values]``.
+
+        Only keys are taken: a quoted word that is a *value* (``token:"abc"``) or a module id
+        (``n("zzzz")``) says nothing about parameter names."""
         names = []
-        for word in re.findall(r'"([^"]+)', text):
+        for word in re.findall(r'"([A-Za-z_]\w{1,29})"\s*:', text):
             lowered = word.lower()
-            if (word.isalpha() and len(word) > 1 and lowered not in self.blacklist_param
-                    and lowered not in JS_NOISE and word not in names):
+            if lowered not in self.blacklist_param and lowered not in JS_NOISE and word not in names:
                 names.append(word)
         names = names[:MAX_VIOLENT]
         return [names, [self.creatAlpha(3) for _ in names]]
 
     # -------------------------------------------------------------- per API
     def option_for(self, path, success):
-        kinds, params, windows = [], [], []
+        kinds, params, segments = [], [], []
+        known_empty = False  # some call spells out its payload, so "no parameters" is a fact
         for number, begin, end, literal in self.hits_for(path):
             text = self.texts[number]
-            kind, pairs = self.params_at(text, begin, end, literal)
+            kind, pairs, structured, segment = self.params_at(text, begin, end, literal)
             if kind:
                 kinds.append(kind)
             params.extend(pairs)
-            windows.append(text[max(0, begin - WINDOW_BEFORE):end + WINDOW_AFTER])
+            known_empty = known_empty or structured
+            if segment:
+                segments.append(segment)
         kind = "post" if "post" in kinds else ("get" if kinds else ("post" if success == 2 else "get"))
 
         seen, entries = set(), []
@@ -327,8 +376,8 @@ class FuzzerParam():
             if name not in seen:
                 seen.add(name)
                 entries.append({"name": name, "default": self.default_for(name, value)})
-        if not entries and windows:
-            names, values = self.violent_method("\n".join(windows))
+        if not entries and segments and not known_empty:
+            names, values = self.violent_method("\n".join(segments))
             entries = [{"name": n, "default": v} for n, v in zip(names, values)]
         return {"type": kind, "post": entries if kind == "post" else [], "get": entries if kind == "get" else []}
 
