@@ -63,32 +63,30 @@
    sudo yum -y install epel-release && sudo yum install python3 && yum install -y python3-setuptools && easy_install pip
    ```
 
-2. 本工具将会通过`node_vm2`运行原生`NodeJS`代码，故我们推荐您安装`NodeJS`环境（不推荐其他JS运行环境，可能会导致解析失败）。若您未安装相关环境，可通过如下指引安装：[https://www.runoob.com/nodejs/nodejs-install-setup.html](https://www.runoob.com/nodejs/nodejs-install-setup.html)
-
-   MacOS用户可使用如下命令快速安装：
-
-   ```bash
-   brew install node
-   ```
-
-   Ubuntu用户可使用如下命令快速安装：
-
-   ```bash
-   sudo apt-get install nodejs && sudo apt-get install npm
-   ```
-
-   CentOS用户可使用如下命令快速安装：
-
-   ```bash
-   sudo yum -y install nodejs
-   ```
-
-3. 请使用如下命令一键安装本工具所需要的Python运行库：
+2. 请使用如下命令一键安装本工具所需要的Python运行库（不再需要NodeJS：分片URL表达式由内置的纯Python求值器解析，不会执行目标站点的任何代码）：
 
    ```bash
    pip3 install -r requirements.txt
    ```
 
+## 🧪 本地测试与被动检查
+
+```bash
+pip3 install -r requirements-dev.txt
+python3 -m pytest tests -q
+```
+
+测试套件只会扫描`tests/fixtures/webpack_site.py`启动的、绑定在`127.0.0.1`的本地靶站；所有产物写入临时目录（可用环境变量`PACKER_FUZZER_WORKDIR`改变输出目录，默认仍是项目目录）。
+
+想批量确认「JS抓取 / 分片还原 / API提取 / 参数提取」在一批真实站点上是否正常，而不做任何漏洞检测，可使用被动检查工具：
+
+```bash
+python3 tools/passive_check.py --history ~/old_commands.txt --allow-script-hosts --out result.json
+```
+
+- 输入文件每行是一个URL，或一条历史的`PackerFuzzer.py ...`命令（只读取`-u`和`-j`，`-c/-d/-h`中的凭据一律忽略、不会被发送）；
+- 只发送`GET`请求，只访问目标站点本身（加`--allow-script-hosts`后才允许从其他域名下载`*.js`），每个站点有请求上限（`--max-requests`，默认400）；
+- 不会探测发现的API，也不会爆破分片编号；若命令里带`-j`列表，则把它当作真实加载的分片，输出还原召回率。
 
 
 ## 🦁 参数介绍

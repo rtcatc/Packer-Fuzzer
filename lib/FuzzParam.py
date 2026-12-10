@@ -218,29 +218,31 @@ class FuzzerParam():
         return self.creatAlpha(3)
 
     # ------------------------------------------------------------------ index
+    def add_text(self, text):
+        """Index the path-looking string literals of one JS file."""
+        number = len(self.texts)
+        self.texts.append(text)
+        for m in STRING_RE.finditer(text):
+            literal = m.group(1) or m.group(2) or m.group(3)
+            if "/" not in literal:
+                continue
+            parts = [p for p in re.split(r"[?#]", literal)[0].split("/") if p]
+            if not parts:
+                continue
+            entry = (number, m.start(), m.end(), literal)
+            self.index["/".join(parts[-2:])].append(entry)
+            self.index[parts[-1]].append(entry)
+
     def load(self):
-        """Read every project file once and index the path-looking string literals."""
+        """Read every project file once and index it."""
         self.texts = []
         self.index.clear()
         for file_path in DatabaseType(self.projectTag).projectFiles():
             try:
                 with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                    text = f.read()
+                    self.add_text(f.read())
             except OSError as e:
                 self.log.error("[Err] %s" % e)
-                continue
-            number = len(self.texts)
-            self.texts.append(text)
-            for m in STRING_RE.finditer(text):
-                literal = m.group(1) or m.group(2) or m.group(3)
-                if "/" not in literal:
-                    continue
-                parts = [p for p in re.split(r"[?#]", literal)[0].split("/") if p]
-                if not parts:
-                    continue
-                entry = (number, m.start(), m.end(), literal)
-                self.index["/".join(parts[-2:])].append(entry)
-                self.index[parts[-1]].append(entry)
 
     def hits_for(self, api_path):
         path = api_path.split("?")[0].split("#")[0]

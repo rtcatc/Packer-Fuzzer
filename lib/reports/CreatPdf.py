@@ -2,6 +2,7 @@
 # -*- encoding: utf-8 -*-
 
 import os
+from lib.common import paths
 from docx2pdf import convert
 from lib.common.CreatLog import creatLog
 
@@ -9,7 +10,7 @@ from lib.common.CreatLog import creatLog
 class CreatPdf():
 
     def __init__(self,projectTag,namePdf):
-        self.new_filepath = "reports" + os.sep + "tmp_" + projectTag + ".docx"
+        self.new_filepath = paths.work("reports", "tmp_" + projectTag + ".docx")
         self.pdf_filepath = namePdf
         self.log = creatLog().get_logger()
 

@@ -2,7 +2,6 @@
 # -*- encoding: utf-8 -*-
 
 import json
-from itertools import product
 
 from lib.common.CreatLog import creatLog
 from lib.common.http import HttpClient, map_parallel
@@ -42,6 +41,9 @@ class PostsDataText(object):
             self.log.error("[Err] %s" % e)
 
     def run(self, datas, jsondatas):
-        jobs = [(data, json.dumps(jsondata)) for data, jsondata in product(datas, jsondatas)]
+        """``datas[i]`` (form) and ``jsondatas[i]`` (the same payload as a dict) describe ONE request."""
+        if len(datas) != len(jsondatas):
+            raise ValueError("datas and jsondatas must be parallel lists (%d != %d)" % (len(datas), len(jsondatas)))
+        jobs = [(data, json.dumps(jsondata)) for data, jsondata in zip(datas, jsondatas)]
         map_parallel(lambda job: self.check(*job), jobs, log=self.log)
         return self.res

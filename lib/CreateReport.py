@@ -1,69 +1,58 @@
 # !/usr/bin/env python3
 # -*- encoding: utf-8 -*-
 
-import os,re,sqlite3,time
-from docx import Document   #用来建立一个word对象
-from docx.shared import Pt  #用来设置字体的大小
+import os
 from urllib.parse import urlparse
+
+from lib.common import paths
+from lib.common.CreatLog import creatLog
+from lib.common.cmdline import CommandLines
 from lib.common.utils import Utils
 from lib.Database import DatabaseType
-from lib.common.CreatLog import creatLog
+from lib.reports.CreatHtml import CreatHtml
 from lib.reports.CreatPdf import CreatPdf
 from lib.reports.CreatTxt import CreatTxt
-from lib.reports.CreatHtml import CreatHtml
-from lib.common.cmdline import CommandLines
 from lib.reports.CreatWord import Docx_replace
+
+DOCUMENT_TYPES = ("doc", "pdf", "txt")  # all of them are derived from the word report
 
 
 class CreateReport():
 
-    def __init__(self,projectTag):
+    def __init__(self, projectTag):
         self.projectTag = projectTag
         self.log = creatLog().get_logger()
 
+    def report_name(self, host, extension):
+        """``<work dir>/reports/<silent name or host-tag>.<extension>``"""
+        silent = CommandLines().cmd().silent
+        base = silent if silent is not None else host + "-" + self.projectTag
+        return paths.work("reports", base + "." + extension)
+
     def create_repoter(self):
-        main_url = DatabaseType(self.projectTag).getURLfromDB()
-        parse_url = urlparse(main_url)
-        host = parse_url.netloc.replace(':', '_') #win can not deal : in filename
-        reportType = CommandLines().cmd().report
-        reportTypes = reportType.split(',')
-        if "doc" in reportTypes or "pdf" in reportTypes or "txt" in reportTypes or "html" in reportTypes:
-            self.log.info(Utils().tellTime() + Utils().getMyWord("{report_creat}"))
-        if "html" in reportTypes:
-            if CommandLines().cmd().silent != None:
-                nameHtml = "reports" + os.sep + CommandLines().cmd().silent + ".html"
-            else:
-                nameHtml = "reports" + os.sep + host + "-" + self.projectTag + ".html"
-            if os.path.exists("reports" + os.sep + "res"):
-                pass
-            else:
-                Utils().copyPath("doc" + os.sep + "template" + os.sep + "html" + os.sep + "res","reports")
+        host = urlparse(DatabaseType(self.projectTag).getURLfromDB()).netloc.replace(':', '_')  # no ":" in file names
+        wanted = CommandLines().cmd().report.split(',')
+        if not any(kind in wanted for kind in ("html",) + DOCUMENT_TYPES):
+            return
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{report_creat}"))
+        os.makedirs(paths.work("reports"), exist_ok=True)
+        if "html" in wanted:
+            if not os.path.exists(paths.work("reports", "res")):
+                Utils().copyPath(paths.resource("doc", "template", "html", "res"), paths.work("reports"))
             try:
-                CreatHtml(self.projectTag,nameHtml).CreatMe()
-                self.log.debug("html模板正常")
-            except Exception as e:
+                CreatHtml(self.projectTag, self.report_name(host, "html")).CreatMe()
+            except Exception as e:  # noqa: BLE001 - the other formats are still worth producing
                 self.log.error("[Err] %s" % e)
-        if "doc" in reportTypes or "pdf" in reportTypes or "txt" in reportTypes:
-            Docx_replace(self.projectTag).mainReplace()
-            if "doc" in reportTypes:
-                if CommandLines().cmd().silent != None:
-                    nameDoc = "reports" + os.sep + CommandLines().cmd().silent + ".docx"
-                else:
-                    nameDoc = "reports" + os.sep + host + "-" + self.projectTag + ".docx"
-                Docx_replace(self.projectTag).docMove(nameDoc)
-            if "txt" in reportTypes:
-                if CommandLines().cmd().silent != None:
-                    nameTxt = "reports" + os.sep + CommandLines().cmd().silent + ".txt"
-                else:
-                    nameTxt = "reports" + os.sep + host + "-" + self.projectTag + ".txt"
-                CreatTxt(self.projectTag,nameTxt).CreatMe()
-            if "pdf" in reportTypes:
-                if CommandLines().cmd().silent != None:
-                    namePdf =  "reports" + os.sep + CommandLines().cmd().silent + ".pdf"
-                else:
-                    namePdf = "reports" + os.sep + host + "-" + self.projectTag + ".pdf"
-                CreatPdf(self.projectTag,namePdf).CreatMe()
-            Docx_replace(self.projectTag).docDel()
-        if "doc" in reportTypes or "pdf" in reportTypes or "txt" in reportTypes or "html" in reportTypes:
-            time.sleep(2) #waiting
-            self.log.info(Utils().tellTime() + Utils().getMyWord("{report_fini}"))
+        if any(kind in wanted for kind in DOCUMENT_TYPES):
+            word = Docx_replace(self.projectTag)
+            word.mainReplace()
+            try:
+                if "doc" in wanted:
+                    word.docMove(self.report_name(host, "docx"))
+                if "txt" in wanted:
+                    CreatTxt(self.projectTag, self.report_name(host, "txt")).CreatMe()
+                if "pdf" in wanted:
+                    CreatPdf(self.projectTag, self.report_name(host, "pdf")).CreatMe()
+            finally:
+                word.docDel()  # the intermediate docx
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{report_fini}"))
