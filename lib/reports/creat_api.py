@@ -8,6 +8,7 @@ from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 from urllib.parse import urlparse
 from lib.common.utils import Utils
+from lib.reports.dbconn import docx_connect, xml_safe
 from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
 from lib.common.cmdline import CommandLines
@@ -43,7 +44,7 @@ class Creat_api():
         colorStr = 'F5F5F5'
         row = col = 1
         table = document.add_table(row, col)
-        table.rows[0].cells[0].text = "%s" % (vuln_info)
+        table.rows[0].cells[0].text = xml_safe(vuln_info)
         para3 = para2.insert_paragraph_before("")
         Creat_api(self.projectTag).tabBgColor(table, col, colorStr)
         Creat_api(self.projectTag).move_table_after(table, para2)
@@ -51,7 +52,7 @@ class Creat_api():
     def creat_api(self,document):
         para1 = Creat_api(self.projectTag).locat_api(document)
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = docx_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from api_tree"

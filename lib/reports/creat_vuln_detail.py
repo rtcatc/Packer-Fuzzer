@@ -10,6 +10,7 @@ from docx.oxml.ns import nsdecls
 from docx.shared import RGBColor
 from urllib.parse import urlparse
 from lib.common.utils import Utils
+from lib.reports.dbconn import docx_connect, xml_safe
 from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
 from docx.text.paragraph import Paragraph
@@ -63,14 +64,14 @@ class Creat_vuln_detail(): # 表格首行背景色设置
         colorStr = 'F5F5F5'
         row = col = 1
         table = document.add_table(row, col)
-        table.rows[0].cells[0].text = "%s" % (vuln_info)
+        table.rows[0].cells[0].text = xml_safe(vuln_info)
         Creat_vuln_detail(self.projectTag).tabBgColor(table, col, colorStr)
         Creat_vuln_detail(self.projectTag).move_table_after(table, para2)
 
     def creat_detail(self,document):
         para1 = Creat_vuln_detail(self.projectTag).locat_detail(document)
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = docx_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"

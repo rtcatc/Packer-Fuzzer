@@ -9,6 +9,7 @@ from docx.oxml.ns import nsdecls
 from docx.shared import RGBColor
 from urllib.parse import urlparse
 from lib.common.utils import Utils
+from lib.reports.dbconn import docx_connect, xml_safe
 from lib.Database import DatabaseType
 from lib.common.cmdline import CommandLines
 
@@ -30,7 +31,7 @@ class Creat_suggest():
     def creat_suggest(self,document):
         para1 = Creat_suggest(self.projectTag).locat_suggest(document)
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = docx_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"

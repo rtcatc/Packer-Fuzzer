@@ -50,8 +50,8 @@ def parse_line(line):
         return None, []
     try:
         tokens = shlex.split(re.sub(r'^\s*\d+\s+', '', line))
-    except ValueError:  # unbalanced quote in an old history line
-        tokens = line.split()
+    except ValueError:  # unbalanced quote in an old history line: drop the stray quote characters
+        tokens = [t.strip("'\"") for t in line.split()]
     url, js = None, []
     for i, token in enumerate(tokens):
         nxt = tokens[i + 1] if i + 1 < len(tokens) else ""

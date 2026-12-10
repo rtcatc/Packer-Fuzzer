@@ -49,12 +49,14 @@ function login(e){return s.post("/api/login",e)}
 function detail(e){return s.get("/api/item/detail",{params:{id:e}})}
 function search(e){return s.get("/api/search",{params:{id:e}})}
 function upload(e){return s.post("/api/file/upload",e)}
+function onSubmit(a){return login({username:a.user,password:a.pass})}
 """
 
 CHUNK_0 = r"""(window.webpackJsonp=window.webpackJsonp||[]).push([[0],{
 "abcd":function(e,t,n){
 var s=n("zzzz");
 function ping(){return s.get("/api/chunk0/ping",{params:{}})}
+function notices(){return s.get("/api/notice/list",{params:{}})}
 }}]);
 """
 
@@ -83,6 +85,9 @@ STATIC = {
 GET_ONLY = {
     "/api/user/list": lambda q: (200, {"code": 200, "msg": "ok", "data": [{"id": 1, "name": "alice"}]}),
     "/api/chunk0/ping": lambda q: (200, {"code": 200, "msg": "pong"}),
+    # hostile content: markup for the HTML report, control characters for the Word report
+    "/api/notice/list": lambda q: (200, {"code": 200, "msg": "ok", "data": [
+        {"title": "<script>alert(1)</script><img src=x onerror=alert(2)>", "body": "ctl\u0000\u001a\u0008end"}]}),
     "/api/chunk1/stats": lambda q: (200, {"code": 200, "msg": "stats", "data": {"n": 3}}),
     "/api/hidden/report": lambda q: (200, {"code": 200, "msg": "hidden report", "data": [1, 2, 3]}),
 }

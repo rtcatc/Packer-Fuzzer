@@ -10,7 +10,7 @@ The old implementation fed that snippet (taken from the *scanned site*) to the
 deprecated ``node_vm2`` sandbox, one RPC round-trip per chunk.  vm2 is
 discontinued after several sandbox-escape CVEs, so running untrusted JS in it from a
 security scanner is a bad idea.  The expressions only ever need strings, numbers,
-object literals, indexing, ``+``, ``||``, ``&&``, comparison and ``?:`` - this module
+object literals, indexing, ``+``, ``||``, ``&&``, equality and ``?:`` - this module
 implements exactly that subset and refuses everything else (function calls,
 property access, assignments ...), so nothing from the target is ever executed.
 """

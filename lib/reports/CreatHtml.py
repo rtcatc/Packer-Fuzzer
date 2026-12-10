@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- encoding: utf-8 -*-
 
-import os,sqlite3,time,shutil,json
+import html,os,sqlite3,time,shutil,json
 from docx.shared import RGBColor
 from urllib.parse import urlparse
 from lib.common.utils import Utils
@@ -10,6 +10,8 @@ from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
 from lib.common.cmdline import CommandLines
 from lib.reports.CreatWord import Docx_replace
+from lib.reports.dbconn import html_connect
+from lib.common import paths
 
 
 class CreatHtml():
@@ -30,7 +32,7 @@ class CreatHtml():
         tr_whole_api_list = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -119,7 +121,7 @@ class CreatHtml():
         tr_whole_info_list = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -156,7 +158,7 @@ class CreatHtml():
         tr_whole_password_list = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -178,7 +180,7 @@ class CreatHtml():
                       <td><button type="button" class="btn btn-primary" data-toggle="modal" data-target="#{vuln_id}">More</button></td>
                     </tr>"""
                     option = api_info[3]
-                    json_strs = json.loads(option)
+                    json_strs = json.loads(html.unescape(option))  # the connection hands out escaped text
                     if json_strs["type"] == "post":
                         vuln_url_type = Utils().getMyWord("{r_post}")
                     else:
@@ -203,7 +205,7 @@ class CreatHtml():
         tr_whole_cors_list = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -237,7 +239,7 @@ class CreatHtml():
         tr_whole_api_list = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -282,7 +284,7 @@ class CreatHtml():
         tr_whole_api_list = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -328,7 +330,7 @@ class CreatHtml():
         tr_whole_api_list = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -373,7 +375,7 @@ class CreatHtml():
         whole_html = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -837,20 +839,25 @@ class CreatHtml():
                     {tr_sql_list}
                 </tbody>
                 </table><hr>"""%(Utils().getMyWord("{sql_vuln}"),Utils().getMyWord("{api_name}"),Utils().getMyWord("{vuln_path}"),Utils().getMyWord("{r_type}"),Utils().getMyWord("{vuln_level}"))
-        try:
-            api_list = CreatHtml(self.projectTag,self.html_filepath).vuln_list()
-            info_list = CreatHtml(self.projectTag,self.html_filepath).info_list()
-            passWord_list = CreatHtml(self.projectTag,self.html_filepath).vuln_list_password()
-            cors_list = CreatHtml(self.projectTag, self.html_filepath).cors_list()
-            bac_list = CreatHtml(self.projectTag,self.html_filepath).vuln_bac_list()
-            upload_list = CreatHtml(self.projectTag,self.html_filepath).vuln_upload_list()
-            sql_list = CreatHtml(self.projectTag,self.html_filepath).vuln_sql_list()
-            self.log.debug("vuln列表替换正常")
-        except Exception as e:
-            self.log.error("[Err] %s" % e)
+        def section(name):
+            """One broken section (a surprising response, ...) must not take the whole report with it."""
+            try:
+                return getattr(CreatHtml(self.projectTag, self.html_filepath), name)()
+            except Exception as e:
+                self.log.error("[Err] %s: %s" % (name, e))
+                return ""
+
+        api_list = section("vuln_list")
+        info_list = section("info_list")
+        passWord_list = section("vuln_list_password")
+        cors_list = section("cors_list")
+        bac_list = section("vuln_bac_list")
+        upload_list = section("vuln_upload_list")
+        sql_list = section("vuln_sql_list")
+        self.log.debug("vuln列表替换正常")
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -951,7 +958,7 @@ class CreatHtml():
                                     </li>""" % (Utils().getMyWord("{sql_vuln}"))
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -995,7 +1002,7 @@ class CreatHtml():
         js_whole_html=""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select id from js_file"
@@ -1032,7 +1039,7 @@ class CreatHtml():
         api_whole_html=""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select id from api_tree where success = 1 or success = 2"
@@ -1074,7 +1081,7 @@ class CreatHtml():
         whole_html = ""
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from api_tree where success = 1 or success = 2"
@@ -1159,7 +1166,7 @@ class CreatHtml():
         host = parse_url.netloc
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select id from js_file"
@@ -1288,7 +1295,7 @@ class CreatHtml():
         vuln_cors_num = vuln_bac_num=vuln_sql_num=vuln_info_num = vuln_unauth_num = vuln_passWord_num= vuln_upload_num = 0
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -1348,7 +1355,7 @@ class CreatHtml():
 
 
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -1569,7 +1576,7 @@ class CreatHtml():
 
     def CreatMe(self):
         docLang = Utils().getMyWord("{lang}")
-        with open("doc" + os.sep + "template" + os.sep + "html"  + os.sep + docLang + ".html","r",encoding="utf-8",errors="ignore") as html:
+        with open(paths.resource("doc", "template", "html", docLang + ".html"),"r",encoding="utf-8",errors="ignore") as html:
             html_str = html.read()
             new_html_str = CreatHtml(self.projectTag, self.html_filepath).HtmlReplace(html_str)
             with open(self.html_filepath,"w",encoding="utf-8",errors="ignore") as new_html:

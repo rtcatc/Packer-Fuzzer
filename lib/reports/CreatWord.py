@@ -2,6 +2,8 @@
 # -*- encoding: utf-8 -*-
 
 import os,sqlite3,time,shutil
+from lib.common import paths
+from lib.reports.dbconn import docx_connect, xml_safe
 from docx import Document   #用来建立一个word对象
 from docx.shared import Pt  #用来设置字体的大小
 from docx.shared import RGBColor
@@ -22,8 +24,8 @@ class Docx_replace():
     def __init__(self,projectTag):
         docLang = Utils().getMyWord("{lang}")
         self.projectTag = projectTag
-        self.tmp_filepath = "doc" + os.sep + "template" + os.sep + docLang + ".docx"
-        self.new_filepath = "reports" + os.sep + "tmp_" + self.projectTag + ".docx"
+        self.tmp_filepath = paths.resource("doc", "template", docLang + ".docx")
+        self.new_filepath = paths.work("reports", "tmp_" + self.projectTag + ".docx")
         self.log = creatLog().get_logger()
 
     def vuln_judge(self):
@@ -32,7 +34,7 @@ class Docx_replace():
         vuln_m_num = [0,2]
         vuln_l_num = [0,1]
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = docx_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select * from vuln"
@@ -71,7 +73,7 @@ class Docx_replace():
         parse_url = urlparse(main_url)
         host = parse_url.netloc
         projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
+        connect = docx_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
         sql = "select id from js_file"

@@ -72,9 +72,12 @@ class UploadTest():
             if any(word in text for word in self.upload_fail):
                 continue  # this extension was blocked: try the next one
             if any(word in text for word in self.upload_success):
-                try:
+                body = resp.request.body
+                if isinstance(body, bytes):
+                    body = body.decode("utf-8", errors="replace")
+                try:  # stored as sent / received; the reports escape at render time
                     DatabaseType(self.projectTag).insertUploadInfoIntoDB(
-                        api["id"], api["from_js"], quote(str(resp.request.body)), quote(text))
+                        api["id"], api["from_js"], str(body), text)
                 except Exception as e:
                     self.log.error("[Err] %s" % e)
                 return  # one confirmed bypass is enough for this endpoint
