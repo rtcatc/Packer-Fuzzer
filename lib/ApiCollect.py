@@ -1,13 +1,46 @@
 #!/usr/bin/env python3
 # -*- encoding: utf-8 -*-
 
-import os,re
+import os
+import re
+from collections import Counter
 from urllib.parse import urlparse
+
 from lib.common import readConfig
+from lib.common.CreatLog import creatLog
 from lib.common.utils import Utils
 from lib.Database import DatabaseType
-from lib.common.CreatLog import creatLog
-from lib.common.cmdline import CommandLines
+
+SEP = "§§§"  # api path §§§ file it came from
+
+API_REGEXES = [re.compile(r) for r in (
+    r'\w\.get\(\"(.*?)\"\,',
+    r'\w\.post\(\"(.*?)\"\,',
+    r'\w\.post\(\"(.*?)\"',
+    r'\w\.get\(\"(.*?)\"',
+    r'\w\+\"(.*?)\"\,',
+    r'\:{url\:\"(.*?)\"\,',
+    r'return\s.*?\[\".\"\]\.post\(\"(.*?)\"',
+    r'return\s.*?\[\".\"\]\.get\(\"(.*?)\"')]
+BASE_URL_REGEXES = [re.compile(r) for r in (
+    r'url.?\s?\:\s?\"(.*?)\"',
+    r'url.?\s?\+\s?\"(.*?)\"',
+    r'url.?\s?\=\s?\"(.*?)\"',
+    r'host\s?\:\s?\"(.*?)\"')]
+VIOLENT_REGEX = re.compile(r'"([^"]+)')
+
+MIN_APIS_BEFORE_VIOLENT = 30  # fewer regex hits than this switches the brute-force extraction on automatically
+SILENT_BASE_LIMIT = 2         # silent mode: keep "/" and the most frequent guess
+ASK_BASE_LIMIT = 7
+
+
+def has_scheme(path):
+    return path.startswith(("http://", "https://", "//"))
+
+
+def join_url(base, path):
+    """Glue two parts with exactly one slash."""
+    return base.rstrip("/") + "/" + path.lstrip("/")
 
 
 class Apicollect():
@@ -15,246 +48,210 @@ class Apicollect():
     def __init__(self, projectTag, options):
         self.options = options
         self.projectTag = projectTag
-        self.regxs = [r'\w\.get\(\"(.*?)\"\,',
-                      r'\w\.post\(\"(.*?)\"\,',
-                      r'\w\.post\(\"(.*?)\"',
-                      r'\w\.get\(\"(.*?)\"',
-                      r'\w\+\"(.*?)\"\,',
-                      r'\:{url\:\"(.*?)\"\,',
-                      r'return\s.*?\[\".\"\]\.post\(\"(.*?)\"',
-                      r'return\s.*?\[\".\"\]\.get\(\"(.*?)\"']
-        self.baseUrlRegxs = [r'url.?\s?\:\s?\"(.*?)\"',
-                             r'url.?\s?\+\s?\"(.*?)\"',
-                             r'url.?\s?\=\s?\"(.*?)\"',
-                             r'host\s?\:\s?\"(.*?)\"']
-        self.baseUrlPaths = []
-        self.apiPaths = []
-        self.completeUrls = []
-        self.apiExts = readConfig.ReadConfig().getValue('blacklist', 'apiExts')[0]
+        self.apiExts = readConfig.ReadConfig().getList('blacklist', 'apiExts')
         self.log = creatLog().get_logger()
+        self.baseUrlPaths = []  # in order of discovery, "/" always first
+        self.baseUrlCounts = Counter()
+        self.apiPaths = []      # "path§§§file", in order of discovery, without duplicates
+        self._seen = set()
+        self.completeUrls = []
 
-    def apiCollect(self, filePath):
-        with open(filePath, "r", encoding="utf-8",errors="ignore") as jsPath:
-            apiStr = jsPath.read()
-            for regx in self.regxs:
-                apiLists = re.findall(regx, apiStr)
-                for apiPath in apiLists:
-                    if apiPath != '' and '/' in apiPath:
-                        for apiExt in self.apiExts.split(","):
-                            if apiExt not in apiPath:
-                                flag = 1
-                            else:
-                                flag = 0
-                                break
-                        if flag:
-                            if "?" in apiPath:
-                                apiPath = apiPath.split("?")[0]
-                                self.apiPaths.append(apiPath + "§§§" + filePath)
-                            else:
-                                self.apiPaths.append(apiPath + "§§§" + filePath)
-                        else:
-                            try:
-                                self.apiTwiceCollect(apiPath, filePath)
-                                self.log.debug("api二次提取模块正常")
-                            except Exception as e:
-                                self.log.error("[Err] %s" % e)
+    # ------------------------------------------------------------ extraction
+    def is_clean(self, text):
+        """True when ``text`` contains none of the blacklisted fragments."""
+        return not any(ext in text for ext in self.apiExts)
 
-    def apiViolentCollect(self, filePath):
-        violentRe = r'(?isu)"([^"]+)'
-        with open(filePath, "r", encoding="utf-8",errors="ignore") as jsPath:
-            self.log.info(Utils().tellTime() + Utils().getMyWord("{api_violent_file}") + Utils().getFilename(filePath))
-            apiStr = jsPath.read()
-            apiLists = re.findall(violentRe, apiStr)
-            for apiPath in apiLists:
-                if apiPath != '' and '/' in apiPath and apiPath != "/":
-                    for apiExt in self.apiExts.split(","):
-                        if apiExt not in apiPath:
-                            flag = 1
-                        else:
-                            flag = 0
-                            break
-                    if flag:
-                        if "?" in apiPath:
-                            apiPath = apiPath.split("?")[0]
-                            self.apiPaths.append(apiPath + "§§§" + filePath)
-                        else:
-                            self.apiPaths.append(apiPath + "§§§" + filePath)
+    def _add_api(self, api_path, file_path):
+        item = api_path + SEP + file_path
+        if item not in self._seen:
+            self._seen.add(item)
+            self.apiPaths.append(item)
 
-    def apiTwiceCollect(self, api_str, filePath):
-        for regx in self.regxs:
-            apiLists = re.findall(regx, api_str)
-            for apiPath in apiLists:
-                apiPaths = []
-                if apiPath != '' and '/' in apiPath:
-                    for api_ext in self.apiExts.split(","):
-                        if api_ext not in apiPath:
-                            flag = 1
-                        else:
-                            flag = 0
-                            break
-                    if flag:
-                        self.apiPaths.append(apiPath + "§§§" + filePath)
+    def extract_apis(self, text):
+        """API-looking strings of one JS file (regex based, blacklist filtered)."""
+        found = []
+        for regx in API_REGEXES:
+            for api_path in regx.findall(text):
+                if api_path == '' or '/' not in api_path:
+                    continue
+                if self.is_clean(api_path):
+                    found.append(api_path)
+                else:
+                    # e.g. a whole expression was captured: look for calls inside the match
+                    found.extend(self.apiTwiceCollect(api_path))
+        return found
 
-    def getBaseurl(self, filePath):
-        baseURL = CommandLines().cmd().baseurl
-        if baseURL == None:
-            if "/" not in self.baseUrlPaths:
-                self.baseUrlPaths.append("/")  # 加入一个默认的
-            with open(filePath, "r", encoding="utf-8",errors="ignore") as js_path:
-                baseUrlStr = js_path.read()
-                for baseurlRegx in self.baseUrlRegxs:
-                    baseurLists = re.findall(baseurlRegx, baseUrlStr)
-                    for baseurlPath in baseurLists:
-                        if baseurlPath != '' and '/' in baseurlPath and baseurlPath != "/" and len(baseurlPath) > 3 and len(
-                                baseurlPath) < 20:
-                            for apiExt in self.apiExts.split(","):
-                                if apiExt not in baseurlPath:
-                                    flag = 1
-                                else:
-                                    flag = 0
-                                    break
-                            if flag:
-                                if baseurlPath[0] == "/":
-                                    baseurlPath = baseurlPath[1:]
-                                if "?" in baseurlPath:
-                                    baseurlPath = baseurlPath.split("?")[0]
-                                    self.baseUrlPaths.append(baseurlPath)
-                                else:
-                                    self.baseUrlPaths.append(baseurlPath)
-        else:
-            baseURLs = baseURL.split(',')
-            self.baseUrlPaths = baseURLs
+    def apiTwiceCollect(self, api_str, filePath=None):
+        found = []
+        for regx in API_REGEXES:
+            for api_path in regx.findall(api_str):
+                if api_path != '' and '/' in api_path and self.is_clean(api_path):
+                    found.append(api_path)
+        if filePath is not None:
+            for api_path in found:
+                self._add_api(api_path, filePath)
+        return found
+
+    def extract_violent(self, text):
+        """Every double quoted string that looks like a path."""
+        return [s for s in VIOLENT_REGEX.findall(text)
+                if '/' in s and s != "/" and self.is_clean(s)]
+
+    def extract_base_urls(self, text):
+        found = []
+        for regx in BASE_URL_REGEXES:
+            for base in regx.findall(text):
+                if base == '' or '/' not in base or base == "/" or not 3 < len(base) < 20:
+                    continue
+                if not self.is_clean(base):
+                    continue
+                base = base.lstrip("/") if base[0] == "/" else base
+                found.append(base.split("?")[0])
+        return found
+
+    def apiCollect(self, filePath, text=None):
+        if text is None:
+            text = self._read(filePath)
+        for api_path in self.extract_apis(text):
+            self._add_api(api_path, filePath)
+
+    def apiViolentCollect(self, filePath, text=None):
+        if text is None:
+            text = self._read(filePath)
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{api_violent_file}") + Utils().getFilename(filePath))
+        for api_path in self.extract_violent(text):
+            self._add_api(api_path, filePath)
+
+    def getBaseurl(self, filePath, text=None):
+        if self.options.baseurl is not None:
+            return
+        if text is None:
+            text = self._read(filePath)
+        self.baseUrlCounts.update(self.extract_base_urls(text))
+
+    @staticmethod
+    def _read(filePath):
+        with open(filePath, "r", encoding="utf-8", errors="ignore") as f:
+            return f.read()
+
+    # ------------------------------------------------------------- base urls
+    def _user_base_urls(self):
+        return [b.strip() for b in self.options.baseurl.split(',') if b.strip()]
+
+    def _candidate_base_urls(self):
+        if self.options.baseurl is not None:
+            return self._user_base_urls()
+        # most frequently seen first: the real base dir is referenced by many requests
+        return [base for base, _ in self.baseUrlCounts.most_common() if base != "/"]
+
+    def baseUrlDevelop(self, candidates):
+        """Settle the final list of base directories (the user may be asked)."""
+        if self.options.baseurl is not None:
+            return ["/"] + candidates
+        if len(candidates) + 1 > 3:
+            if self.options.silent is not None:
+                return ["/"] + candidates[:SILENT_BASE_LIMIT - 1]
+            candidates = candidates[:ASK_BASE_LIMIT]
+            self.log.info(Utils().tellTime() + Utils().getMyWord("{base_dir_list}"))
+            print(", ".join(candidates))
+            self.log.info(Utils().tellTime() + Utils().getMyWord("{api_top5_list}"))
+            print(", ".join(api.split(SEP)[0] for api in self.apiPaths[:5]))
+            answer = input("[!] " + Utils().getMyWord("{new_base_dir}")).strip()
+            if answer:  # an empty answer keeps what was found
+                typed = []
+                for base in answer.split(","):  # (a string without comma used to be iterated char by char)
+                    base = base.strip()
+                    if base and base not in typed:
+                        typed.append(base)
+                return ["/"] + typed
+            return ["/"] + candidates
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{base_dir_list}"))
+        self.log.info(Utils().tellTime() + Utils().getMyWord("{api_top5_list}"))
+        if self.options.silent is None:
+            print(", ".join(candidates))
+            print(", ".join(api.split(SEP)[0] for api in self.apiPaths[:5]))
+        return ["/"] + candidates
+
+    # ------------------------------------------------------- url completion
+    def _site_roots(self):
+        """``(directory url of the page, host root url)``, both with a trailing slash."""
+        url = self.options.apihost if self.options.apihost is not None else DatabaseType(self.projectTag).getURLfromDB()
+        url = url.split("#")[0]
+        res = urlparse(url)
+        parts = res.path.split("/")
+        if "." in parts[-1]:
+            del parts[-1]
+        host_url = res.scheme + "://" + res.netloc + "/"
+        page_dir = res.scheme + "://" + res.netloc + "/".join(parts)
+        if not page_dir.endswith("/"):
+            page_dir += "/"
+        return page_dir, host_url
+
+    @staticmethod
+    def _tidy(url):
+        """Collapse ``//`` inside the path (never the one after the scheme)."""
+        scheme, sep, rest = url.partition("://")
+        if not sep:
+            return url
+        return scheme + "://" + re.sub(r"/{2,}", "/", rest)
+
+    def build_urls(self, base_urls):
+        """``[(complete url, local js file path)]`` for every base dir / api combination."""
+        page_dir, host_url = self._site_roots()
+        netloc = urlparse(host_url).netloc
+        fileext = self.options.filenameextension or ""
+        result = {}
+        for item in self.apiPaths:
+            api_path, file_path = item.split(SEP)
+            if has_scheme(api_path):
+                parsed = urlparse(api_path if not api_path.startswith("//") else "http:" + api_path)
+                if parsed.netloc != netloc:  # never probe hosts the user did not point us at
+                    continue
+                roots = [api_path]
+            else:
+                roots = []
+                for base in base_urls:
+                    for root in (page_dir, host_url):
+                        roots.append(join_url(root, api_path) if base == "/" else join_url(join_url(root, base), api_path))
+            for full in roots:
+                full = self._tidy(full[:-1] + fileext if full.endswith("/") else full + fileext)
+                result.setdefault(full, file_path)
+        return list(result.items())
 
     def apiComplete(self):
-        self.baseUrlPaths = list(set(self.baseUrlPaths))  # list去重
-        self.apiPaths = list(set(self.apiPaths))
-        if self.options.apihost != None:
-            url = self.options.apihost
-        else:
-            url = DatabaseType(self.projectTag).getURLfromDB()
-        if "#" in url:  # 帮我检测下此处逻辑
-            url = url.split("#")[0]
-        res = urlparse(url)
-        tmpUrl = res.path.split("/")
-        if "." in tmpUrl[-1]:
-            del tmpUrl[-1]
-        hostURL = res.scheme + "://" + res.netloc + "/"
-        url = res.scheme + "://" + res.netloc + "/".join(tmpUrl)
-        if url[-1:] != "/":
-            url = url + "/"
-        self.baseUrlPaths.insert(0,"/")
-        self.baseUrlDevelop()
-        for baseurl in self.baseUrlPaths:
-            for apiPath in self.apiPaths:
-                if baseurl == "/":
-                    completeUrl1 = url + apiPath
-                    completeUrl2 = hostURL + apiPath
-                    self.completeUrls.append(completeUrl1)
-                    self.completeUrls.append(completeUrl2)
-                else:
-                    completeUrl1 = url + baseurl + apiPath
-                    completeUrl2 = hostURL + baseurl + apiPath
-                    self.completeUrls.append(completeUrl1)
-                    self.completeUrls.append(completeUrl2)
-        self.completeUrls = list(set(self.completeUrls))
-        fileext = ""
-        if self.options.filenameextension != None:
-            fileext = self.options.filenameextension
-        for completeUrl in self.completeUrls:
-            filePath = completeUrl.split("§§§")[1]
-            completeApiPath = completeUrl.split("§§§")[0]
-            if completeApiPath[-1] == "/":
-                completeApiPath = completeApiPath[:-1] + fileext
-            else:
-                completeApiPath = completeApiPath + fileext
-            if "//" in completeApiPath.split("://", 1)[1]:
-                completeApiPath_tmp = completeApiPath.split("//", 1)[1]
-                while("//" in completeApiPath_tmp):
-                    completeApiPath_tmp = completeApiPath_tmp.replace("//", "/")
-                completeApiPath = completeApiPath.split("://", 1)[0] + "://" + completeApiPath_tmp
-            if DatabaseType(self.projectTag).apiHaveOrNot(completeApiPath):
-                DatabaseType(self.projectTag).apiRecordToDB(filePath, completeApiPath)
+        candidates = self._candidate_base_urls()
+        base_urls = self.baseUrlDevelop(candidates)
+        self.baseUrlPaths = base_urls
+        urls = self.build_urls(base_urls)
+        self.completeUrls = [u for u, _ in urls]
+        DatabaseType(self.projectTag).apiRecordManyToDB([(u, os.path.basename(f)) for u, f in urls])
         self.log.info(Utils().tellTime() + Utils().getMyWord("{total_api_num}") + str(len(self.completeUrls)))
 
+    # ------------------------------------------------------------- main flow
     def apireCoverStart(self):
-        projectPath = DatabaseType(self.projectTag).getPathfromDB()
-        for parent, dirnames, filenames in os.walk(projectPath, followlinks=True):
-            for filename in filenames:
-                if filename != self.projectTag + ".db":
-                    filePath = os.path.join(parent, filename)
-                    try:
-                        self.apiCollect(filePath)
-                        self.getBaseurl(filePath)
-                        self.log.debug("api收集和baseurl提取成功")
-                    except Exception as e:
-                        self.log.error("[Err] %s" % e)
-        if len(self.apiPaths) < 30:  #提取结果过少时暴力破解
+        db = DatabaseType(self.projectTag)
+        texts = {}  # each file is read once (the original read every file two or three times)
+        for file_path in db.projectFiles():
+            try:
+                texts[file_path] = self._read(file_path)
+                self.apiCollect(file_path, texts[file_path])
+                self.getBaseurl(file_path, texts[file_path])
+            except Exception as e:
+                self.log.error("[Err] %s" % e)
+        if len(self.apiPaths) < MIN_APIS_BEFORE_VIOLENT:  # 提取结果过少时暴力破解
             self.log.info(Utils().tellTime() + Utils().getMyWord("{total_api_auto}"))
-            for parent, dirnames, filenames in os.walk(projectPath, followlinks=True):
-                for filename in filenames:
-                    if filename != self.projectTag + ".db":
-                        filePath = os.path.join(parent, filename)
-                        try:
-                            self.apiViolentCollect(filePath)
-                            self.log.debug("自动api暴力提取模块正常")
-                        except Exception as e:
-                            self.log.error("[Err] %s" % e)
+            violent = True
         else:
             self.log.info(Utils().tellTime() + Utils().getMyWord("{total_api_1}") + str(len(self.apiPaths)) + Utils().getMyWord("{total_api_2}"))
-            if self.options.silent != None:
-                open_violent = "Y"
+            if self.options.silent is not None:
+                violent = True
             else:
-                open_violent = input(Utils().tellTime() + Utils().getMyWord("{open_violent_input}"))
-            if open_violent == "Y" or open_violent == "y":
-                for parent, dirnames, filenames in os.walk(projectPath, followlinks=True):
-                    for filename in filenames:
-                        if filename != self.projectTag + ".db":
-                            filePath = os.path.join(parent, filename)
-                            try:
-                                self.apiViolentCollect(filePath)
-                                self.log.debug("手动api暴力提取模块正常")
-                            except Exception as e:
-                                self.log.error("[Err] %s" % e)
+                answer = input(Utils().tellTime() + Utils().getMyWord("{open_violent_input}"))
+                violent = answer in ("Y", "y")
+        if violent:
+            for file_path, text in texts.items():
+                try:
+                    self.apiViolentCollect(file_path, text)
+                except Exception as e:
+                    self.log.error("[Err] %s" % e)
         self.apiComplete()
-
-    def baseUrlDevelop(self):
-        # print(", ".join(output)) 要改进压缩在一起并输入在log内
-        if CommandLines().cmd().baseurl == None:
-            if len(self.baseUrlPaths) > 3:
-                if self.options.silent != None:
-                    self.baseUrlPaths = self.baseUrlPaths[:2]
-                else:
-                    if len(self.baseUrlPaths) > 7:
-                        self.baseUrlPaths = self.baseUrlPaths[:7]
-                    creatLog().get_logger().info(Utils().tellTime() + Utils().getMyWord("{base_dir_list}"))
-                    print(", ".join(self.baseUrlPaths))
-                    creatLog().get_logger().info(Utils().tellTime() + Utils().getMyWord("{api_top5_list}"))
-                    output = []
-                    for api in self.apiPaths[:5]:
-                        if "§§§" in api:
-                            api = api.split("§§§")[0]
-                            output.append(api)
-                        else:
-                            output.append(api)
-                    print(", ".join(output))
-                    baseurls = input("[!] " + Utils().getMyWord("{new_base_dir}"))
-                    if "," in baseurls:
-                        base = baseurls.split(",")
-                    else:
-                        base = baseurls
-                    self.baseUrlPaths.clear() #直接清除重置
-                    for baseurl in base:
-                        if baseurl not in self.baseUrlPaths:
-                            self.baseUrlPaths.append(baseurl)
-            elif len(self.baseUrlPaths) < 3:
-                creatLog().get_logger().info(Utils().tellTime() + Utils().getMyWord("{base_dir_list}"))
-                print(", ".join(self.baseUrlPaths))
-                creatLog().get_logger().info(Utils().tellTime() + Utils().getMyWord("{api_top5_list}"))
-                output = []
-                for api in self.apiPaths[:5]:
-                    if "§§§" in api:
-                        api = api.split("§§§")[0]
-                        output.append(api)
-                    else:
-                        output.append(api)
-                print(", ".join(output))

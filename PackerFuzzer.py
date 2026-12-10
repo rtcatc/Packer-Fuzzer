@@ -1,25 +1,38 @@
 # !/usr/bin/env python3
 # -*- encoding: utf-8 -*-
 
-from lib.Controller import Project
+import sys
+
+from lib.Controller import Project, TargetUnreachable
 from lib.TestProxy import testProxy
 from lib.common.banner import RandomBanner
 from lib.common.cmdline import CommandLines
-from lib.common.readConfig import ReadConfig
 
 
 class Program():
-    def __init__(self,options):
+    def __init__(self, options):
         self.options = options
 
     def check(self):
         url = self.options.url
-        t = Project(url,self.options)
+        t = Project(url, self.options)
         t.parseStart()
 
 
-if __name__ == '__main__':
+def main():
     cmd = CommandLines().cmd()
-    testProxy(cmd,1)
-    PackerFuzzer = Program(cmd)
-    PackerFuzzer.check()
+    RandomBanner()
+    testProxy(cmd, 1)
+    try:
+        Program(cmd).check()
+    except TargetUnreachable as e:
+        print("[!] Target unreachable: %s" % e, file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\n[!] Interrupted", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # -*- encoding: utf-8 -*-
 
-import logging,time,os
-from lib.common.utils import Utils
-from lib.common.cmdline import CommandLines
+import logging
+import os
 
+from lib.common import paths
+from lib.common.cmdline import peek_options
+from lib.common.utils import Utils
 
 """
 1.from lib.common.CreatLog import creatLog
@@ -22,44 +24,55 @@ except Exception as e:
     调用函数处
 """
 
-global log_name,logs #全局变量引用
-logs = Utils().creatTag(6)
-log_name = "logs" + os.sep + Utils().creatTag(6) + ".log"
+LOGGER_NAME = "PackerFuzzer"
+
+logs = Utils().creatTag(6)  # 项目tag
+log_name = "logs" + os.sep + Utils().creatTag(6) + ".log"  # 日志文件（相对工作目录）
+
+_state = {"fh": None, "chd": None}
+
+
+def _log_file():
+    return paths.work(*log_name.split(os.sep))
+
 
 class creatLog():
 
-    def __init__(self , logger=None):
-        self.logger = logging.getLogger(logger)
-        self.logger.setLevel(logging.NOTSET)
-        self.log_time = time.strftime("%Y_%m_%d_")
-
-    def info(self, message):
-        self.fontColor('\033[0;34m%s\033[0m')
-        self.logger.info(message)
+    def __init__(self, logger=None):
+        # a dedicated logger: the old code configured the *root* logger, which also
+        # funnelled every urllib3/requests debug line into the scan log
+        self.logger = logging.getLogger(logger or LOGGER_NAME)
 
     def set_logger(self):
-        if not self.logger.handlers:
-            self.fh = logging.FileHandler(log_name, "w" ,encoding="utf-8")
-            self.fh.setLevel(logging.DEBUG)
-            self.chd = logging.StreamHandler()
-            if CommandLines().cmd().silent != None:
-                self.chd.setLevel(logging.ERROR)  # 设置为notset，可以打印debug、info、warning、error、critical的日志级别
-            else: #静默模式不显示INFO
-                self.chd.setLevel(logging.INFO)
-            self.formatter = logging.Formatter(
-                "[%(levelname)s]--%(asctime)s-%(filename)s->%(funcName)s line:%(lineno)d: %(message)s\n")
-            self.formatter_info = logging.Formatter()
-            self.chd.setFormatter(self.formatter_info)
-            self.fh.setFormatter(self.formatter)
-            self.logger.addHandler(self.fh)
-            self.logger.addHandler(self.chd)
+        if _state["fh"] is not None:
+            return
+        self.logger.setLevel(logging.DEBUG)
+        self.logger.propagate = False
+        os.makedirs(os.path.dirname(_log_file()), exist_ok=True)
+        fh = logging.FileHandler(_log_file(), "w", encoding="utf-8")
+        fh.setLevel(logging.DEBUG)
+        fh.setFormatter(logging.Formatter(
+            "[%(levelname)s]--%(asctime)s-%(filename)s->%(funcName)s line:%(lineno)d: %(message)s\n"))
+        chd = logging.StreamHandler()
+        options = peek_options()
+        silent = options is not None and options.silent is not None
+        chd.setLevel(logging.ERROR if silent else logging.INFO)  # 静默模式不显示INFO
+        chd.setFormatter(logging.Formatter())
+        self.logger.addHandler(fh)
+        self.logger.addHandler(chd)
+        _state["fh"], _state["chd"] = fh, chd
 
     def get_logger(self):
-        creatLog.set_logger(self)
+        self.set_logger()
         return self.logger
 
+    def info(self, message):
+        self.get_logger().info(message)
+
     def remove_log_handler(self):
-        self.logger.removeHandler(self.fh)
-        self.logger.removeHandler(self.chd)
-        self.fh.close()
-        self.chd.close()
+        for key in ("fh", "chd"):
+            handler = _state[key]
+            if handler is not None:
+                self.logger.removeHandler(handler)
+                handler.close()
+                _state[key] = None

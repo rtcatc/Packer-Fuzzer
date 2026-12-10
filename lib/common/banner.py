@@ -16,7 +16,7 @@ cyan = '\033[25;36m'
 end = '\033[0m'
 colors = [red,green,yellow,blue,Fuchsia,cyan]
 
-Banner1 = """{}
+Banner1 = r"""{}
  _______________
 < Packer Fuzzer >
  ---------------
@@ -29,7 +29,7 @@ Banner1 = """{}
 {}
 """.format(random.choice(colors),Version,end)
 
-Banner2 = """{}
+Banner2 = r"""{}
  _______________
 < Packer Fuzzer >
  ---------------
@@ -46,7 +46,7 @@ Banner2 = """{}
  {}
 """.format(random.choice(colors),Version,end)
 
-Banner3 = '''{}
+Banner3 = r'''{}
  _______________
 < Packer Fuzzer >
  ---------------
@@ -65,7 +65,7 @@ Banner3 = '''{}
 {}
 '''.format(Fuchsia,Version,end)
 
-Banner7 = """{}
+Banner7 = r"""{}
  ____            _               _____
 |  _ \ __ _  ___| | _____ _ __  |  ___|   _ ___________ _ __
 | |_) / _` |/ __| |/ / _ \ '__| | |_ | | | |_  /_  / _ \ '__|
@@ -77,11 +77,9 @@ Banner7 = """{}
 
 def RandomBanner():
     # BannerList = [Banner1,Banner2,Banner3,Banner7]
-    if CommandLines().cmd().silent == None:
+    # (importing this module used to print the banner as a side effect; now the caller decides)
+    if CommandLines().cmd().silent is None:
         print(Banner7)
         print("©2023 Poc-Sir、KpLi0rn、Liucy、RachesseHS、Lupin-III")
         print("Project Hub: https://github.com/rtcatc/Packer-Fuzzer")
         print(Utils().getMyWord("{xhlj}") + "\n")
-
-
-RandomBanner()
