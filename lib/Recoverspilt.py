@@ -183,9 +183,13 @@ class Loader(object):
 
 class RecoverSpilt():
 
-    def __init__(self, projectTag, options):
+    def __init__(self, projectTag, options, probe=True):
+        """``probe=False`` is the passive mode: only the chunks the code itself names (runtime map,
+        ``n.e(id)`` calls) are fetched - exactly what a browser would load - and the id guessing
+        (``probeOpenLoader`` / ``checkSpiltingTwice``, up to ~1500 requests) is skipped."""
         self.projectTag = projectTag
         self.options = options
+        self.probe = probe
         self.db = DatabaseType(projectTag)
         self.remoteFileURLs = []
         self._ids_cache = {}
@@ -263,18 +267,20 @@ class RecoverSpilt():
                 break
         for loader in loaders:
             if not loader.seen:
-                try:
-                    self.probeOpenLoader(loader)
-                except Exception as e:
-                    self.log.error("[Err] %s" % e)
+                if self.probe:
+                    try:
+                        self.probeOpenLoader(loader)
+                    except Exception as e:
+                        self.log.error("[Err] %s" % e)
                 if not loader.seen:
                     self.log.warning("[Warn] no chunk could be derived from the loader expression in %s: %s"
                                      % (os.path.basename(loader.path), loader.expression[:120]))
-        try:
-            self.checkSpiltingTwice()
-            self.log.debug("checkSpiltingTwice模块正常")
-        except Exception as e:
-            self.log.error("[Err] %s" % e)
+        if self.probe:
+            try:
+                self.checkSpiltingTwice()
+                self.log.debug("checkSpiltingTwice模块正常")
+            except Exception as e:
+                self.log.error("[Err] %s" % e)
         self.log.info(Utils().tellTime() + Utils().getMyWord("{check_js_fini}"))
 
     # ----------------------------------------------------------- brute force

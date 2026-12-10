@@ -1,189 +1,107 @@
 # !/usr/bin/env python3
 # -*- encoding: utf-8 -*-
+"""Weak-login check: try a small username/password dictionary against every login-looking API.
 
-import os,re,sqlite3,json,requests
-from lib.common import readConfig
-from lib.getApiText import ApiText
-from lib.Database import DatabaseType
+An API is a candidate when its last path segment is one of ``[vuln] passwordtest_list``
+(login, signin, ...) and its extracted parameters contain both a username-looking field
+(``passworduser_list``) and a password-looking one (``passwordpass_list``). Every
+username x password pair is sent and a response is a finding when it contains one of the
+``[vulnTest] login`` success phrases.
+"""
+
+import itertools
+import json
+
+from lib.common import paths, readConfig
 from lib.common.CreatLog import creatLog
+from lib.Database import DatabaseType
+from lib.getApiText import ApiText
 from lib.PostDataText import PostsDataText
-from concurrent.futures import ThreadPoolExecutor,ALL_COMPLETED,wait
+
+
+def load_dict(name):
+    with open(paths.resource("doc", "dict", name), "r", encoding="utf-8", errors="ignore") as f:
+        return [line.strip() for line in f if line.strip()]
+
+
+def pick_field(entries, candidates):
+    """First entry whose name is one of ``candidates`` (in the config's priority order)."""
+    names = {e["name"] for e in entries}
+    for candidate in candidates:
+        if candidate in names:
+            return candidate
+    return None
+
+
+def credential_pairs(usernames, passwords):
+    return list(itertools.product(usernames, passwords))
 
 
 class PasswordTest():
 
-    def __init__(self,projectTag):
+    def __init__(self, projectTag):
         self.projectTag = projectTag
-        self.passwordtest_list = readConfig.ReadConfig().getValue('vuln', 'passwordtest_list')[0]
-        self.passworduser_list = readConfig.ReadConfig().getValue('vuln', 'passworduser_list')[0]
-        self.passwordpass_list = readConfig.ReadConfig().getValue('vuln', 'passwordpass_list')[0]
-        self.postdatas = []
-        self.getdatas = []
-        self.jsonposts = []
+        reader = readConfig.ReadConfig()
+        self.passwordtest_list = set(reader.getList('vuln', 'passwordtest_list'))
+        self.passworduser_list = reader.getList('vuln', 'passworduser_list')
+        self.passwordpass_list = reader.getList('vuln', 'passwordpass_list')
+        self.login_markers = readConfig.ReadConfig().getList('vulnTest', 'login')
         self.log = creatLog().get_logger()
-        self.path = ""
+        self.usernames = load_dict("username.dic")
+        self.passwords = load_dict("password.dic")
+        self.candidates = []  # [(api, entries, username_field, password_field)] found by passwordTest()
 
     def passwordTest(self):
-        for passwordtests in self.passwordtest_list.split(","):
-            projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-            connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-            cursor = connect.cursor()
-            connect.isolation_level = None
-            sql = "select * from api_tree where name = '%s'"%(passwordtests)
-            cursor.execute(sql)
-            apiTreeInfo = cursor.fetchall()
-            for apiInfo in apiTreeInfo:
-                pass_list = []
-                api_path = apiInfo[1]
-                pass_list.append(api_path)
-                api_option = apiInfo[3]
-                if api_option:
-                    pass_list.append(api_option)
-                    for passwordusers in self.passworduser_list.split(","):
-                        if passwordusers in api_option:
-                            pass_list.append(passwordusers)
-                            flag = 1
-                            break
-                        else:
-                            flag = 0
-                            pass_list.append("none")
+        """Finds the candidate login APIs (does not send any request yet)."""
+        db = DatabaseType(self.projectTag)
+        for api in db.liveApis():
+            if api["name"] not in self.passwordtest_list or not api["option"]:
+                continue
+            try:
+                option = json.loads(api["option"])
+                entries = option.get(option.get("type"), [])
+            except (ValueError, KeyError) as e:
+                self.log.error("[Err] %s" % e)
+                continue
+            if not entries:
+                continue
+            username_field = pick_field(entries, self.passworduser_list)
+            password_field = pick_field(entries, self.passwordpass_list)
+            if username_field and password_field:
+                self.candidates.append((api, entries, option["type"], username_field, password_field))
 
-                    if flag:
-                        for passwordpass in self.passwordpass_list.split(","):
-                            if passwordpass in api_option:
-                                pass_list.append(passwordpass)
-                                flag = 1
-                                break
-                            else:
-                                flag = 0
-                                pass_list.append("none")
-                    # PasswordTest(self.projectTag).startTest(pass_list[0],pass_list[1],pass_list[2],pass_list[3])
-                    if  (pass_list[3] != "none") and (pass_list[2] != "none"):
-                        self.startTest(pass_list[0],pass_list[1],pass_list[2],pass_list[3])
-            # print(self.postdatas)
+    def _payload(self, entries, name, value):
+        return [(e["name"], value if e["name"] == name else e["default"]) for e in entries]
 
-    #  数据处理没有参与线程池
-    def startTest(self,path,option,username,password):
-        self.path = path
-        dict_username = []
-        dict_password = []
-        jsonpost = {}  # json类型的数据
-        userdictpath = os.getcwd() + os.sep + "doc" + os.sep +"dict" + os.sep + "username.dic"
-        passwddictpath = os.getcwd()  + os.sep + "doc" + os.sep +"dict" + os.sep + "password.dic"
+    def _record(self, api, request_text, response_text):
+        try:
+            DatabaseType(self.projectTag).insertWeakPassInfoIntoDB(
+                api["id"], api["from_js"], str(request_text), str(response_text))
+        except Exception as e:
+            self.log.error("[Err] %s" % e)
 
-        with open(userdictpath, "r+") as file:
-            for value in file.readlines():
-                value = value.strip("\n")
-                dict_username.append(value)
-
-        with open(passwddictpath, "r+") as file:
-            for value in file.readlines():
-                value = value.strip("\n")
-                dict_password.append(value)
-
-        datas = json.loads(option)
-        method = datas['type']
-        if method == "post":
-            posts = datas['post']
-            post_datas = []
-            for value in posts:
-                name = value['name']
-                if name == username:
-                    default = "$username$"
-                elif name == password:
-                    default = "$password$"
+    def vulntestStart(self, options):
+        """Sends the dictionary against every candidate found by ``passwordTest()``."""
+        for api, entries, method, username_field, password_field in self.candidates:
+            pairs = credential_pairs(self.usernames, self.passwords)
+            try:
+                if method == "post":
+                    datas, jsondatas = [], []
+                    for user, passwd in pairs:
+                        payload = self._payload(entries, username_field, user)
+                        payload = [(k, passwd if k == password_field else v) for k, v in payload]
+                        datas.append("&".join("%s=%s" % kv for kv in payload))
+                        jsondatas.append(dict(payload))
+                    res = PostsDataText(api["path"], options).run(datas, jsondatas)
                 else:
-                    default = value['default']
-                post_datas.append(name+ "=" +default)
-                jsonpost[name] = default
-            post_data = "&".join(post_datas)
-            if ("$username$" in post_data) and ("$password$" in post_data):
-                for user in dict_username:
-                    post1 = post_data.replace("$username$",user)
-                    for passwd in dict_password:
-                        post2 = post1.replace("$password$",passwd)
-                        self.postdatas.append(post2)
-
-            # 为了应对数据是json的类型
-            for user in dict_username:
-                jsonpost[username] = user
-                for passwd in dict_password:
-                    jsonpost[password] = passwd
-                    # print(type(jsonpost))
-                    # 将字典存入到列表中需要利用copy的方法
-                    self.jsonposts.append(jsonpost.copy())
-            # print(self.jsonposts)
-            # print(self.jsonposts)
-
-        if method == "get":
-            gets = datas['get']
-            get_datas = []
-            for value in gets:
-                name = value['name']
-                if name == username :
-                    default = "$username$"
-                elif name == password:
-                    default = "$password$"
-                else:
-                    default = value['default']
-                get_datas.append(name + "=" + default)
-            get_data = "?" + "&".join(get_datas)
-            if ("$username$" in get_data) and ("password" in get_data):
-                for user in dict_username:
-                    get1 = get_data.replace("$username$",user)
-                    for passwd in dict_password:
-                        get2 = get1.replace("$password$",passwd)
-                        self.getdatas.append(path + get2)
-            # for value in self.getdatas:
-            #     print(value)
-            # return  self.getdatas
-
-    # 测试模块，对数据进行处理整合
-    def vulntestStart(self,options):
-        # 获取from_js 和api_id
-        projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = sqlite3.connect(os.sep.join(projectDBPath.split('/')))
-        cursor = connect.cursor()
-        connect.isolation_level = None
-        sql = "select id,from_js from api_tree where path=\"" + self.path + "\""
-        cursor.execute(sql)
-        apiTreeInfo = cursor.fetchall()
-        if len(apiTreeInfo) != 0:
-            api_id = int(apiTreeInfo[0][0])   # 对应路径的api_id
-            from_js = int(apiTreeInfo[0][1])  # 对应路径的from_js
-
-            message = str(readConfig.ReadConfig().getValue('vulnTest', 'login')[0]).split(',')
-            # get类型返回的数据列表
-            getdatas = self.getdatas
-            # post类型返回的数据列表
-            postdatas = self.postdatas
-            jsonpostdata = self.jsonposts
-
-            # post请求
-            if len(getdatas) == 0:
-                postobj = PostsDataText(self.path, options)
-                # 传入post的数据和json的数据 线程池跑
-                # postobj.res.items 是返回的结果
-                postobj.run(postdatas, jsonpostdata)
-                for key, value in postobj.res.items():
-                    #print(key + ": " + value)
-                    for flag in message:
-                        if flag in str(value):
-                            # 进行数据裤的插入
-                            try:
-                                DatabaseType(self.projectTag).insertWeakPassInfoIntoDB(api_id,from_js,str(key), str(value))
-                            except Exception as e:
-                                self.log.error("[Err] %s" % e)
-
-            # get请求
-            if len(postdatas) == 0:
-                getobj = ApiText(getdatas, options)
-                getobj.run()
-                for key, value in getobj.res.items():
-                    for flag in message:
-                        if flag in str(value):
-                            # 进行数据裤的插入
-                            try:
-                                DatabaseType(self.projectTag).insertWeakPassInfoIntoDB(api_id,from_js,str(key), str(value))
-                            except Exception as e:
-                                self.log.error("[Err] %s" % e)
+                    urls = []
+                    for user, passwd in pairs:
+                        payload = self._payload(entries, username_field, user)
+                        payload = [(k, passwd if k == password_field else v) for k, v in payload]
+                        urls.append(api["path"] + "?" + "&".join("%s=%s" % kv for kv in payload))
+                    res = ApiText(urls, options).run()
+                for request_text, response_text in res.items():
+                    if any(marker in str(response_text) for marker in self.login_markers):
+                        self._record(api, request_text, response_text)
+            except Exception as e:
+                self.log.error("[Err] %s" % e)
