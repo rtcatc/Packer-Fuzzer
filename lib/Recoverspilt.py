@@ -21,7 +21,9 @@ CREATE_SCRIPT_RE = re.compile(r'createElement\(\s*["\']script["\']\s*\)')
 # webpack 4:  <runtime>.p+"static/js/"+({}[e]||e)+"."+{0:"a1b2"}[e]+".js"    (also the unminified "p + ""  + ...")
 W4_HEAD_RE = re.compile(r'[\w$]\.p\s*\+\s*(?=["\'`(\w])')
 # webpack 5:  <runtime>.u=function(e){return "static/js/"+e+"."+{...}[e]+".js"}   /   .u=e=>"..."
-W5_HEAD_RE = re.compile(r'\.u\s*=\s*(?:function\s*\(\s*(\w+)\s*\)\s*\{\s*return\s*|\(\s*(\w+)\s*\)\s*=>\s*(\{\s*return\s*)?|(\w+)\s*=>\s*(\{\s*return\s*)?)')
+# whitespace and comments (unminified bundles keep "// return url for filenames based on template" between "{" and "return")
+GAP = r'(?:\s+|//[^\n]*(?:\n|$)|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*'
+W5_HEAD_RE = re.compile(r'\.u\s*=\s*(?:function\s*\(\s*(\w+)\s*\)\s*\{' + GAP + r'return\s*|\(\s*(\w+)\s*\)\s*=>\s*(\{' + GAP + r'return\s*)?|(\w+)\s*=>\s*(\{' + GAP + r'return\s*)?)')
 PUBLIC_PATH_RE = re.compile(r'[\w$]\.p\s*=\s*"([^"]*)"')
 CHUNK_FILE_RE = re.compile(r'^(?:[^.]+\.)?(\d+)(\.[\w-]+(?:\.chunk)?\.js)$')
 ENDS_WITH_JS_RE = re.compile(r'\.js\s*["\'`]\s*\)*\s*$')
@@ -100,8 +102,10 @@ def scan_expression(text, start):
             if depth == 0:
                 return i
             depth -= 1
-        elif depth == 0 and c in ";,\n":
+        elif depth == 0 and c in ";,":
             return i
+        elif depth == 0 and c == "\n" and not text[start:i].rstrip().endswith(("+", "?", ":", "|", "&")):
+            return i  # a line break ends the expression, unless it is a formatted "a +\n b"
         i += 1
     return i
 
