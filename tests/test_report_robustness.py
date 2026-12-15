@@ -6,6 +6,7 @@ when an earlier section happened to have run its loop), so a scan with just thos
 import json
 import logging
 import os
+import re
 
 import pytest
 from docx import Document
@@ -137,6 +138,5 @@ def test_word_lists_each_finding_under_its_own_api(workdir):
     assert errors == []
     document = Document(str(next((workdir / "reports").glob("*.docx"))))
     texts = [p.text for p in document.paragraphs]
-    sql_heading = next(i for i, t in enumerate(texts) if "SQL" in t and t.strip().startswith("2."))
-    block = "\n".join(texts[max(0, sql_heading - 1):sql_heading + 3])
+    block = next(t for t in texts if "SQL" in t and re.match(r"^\s*2\.\d+ ", t))        # the heading and its API lines are one paragraph
     assert other in block and API not in block
