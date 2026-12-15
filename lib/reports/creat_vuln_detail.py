@@ -15,7 +15,7 @@ from lib.reports.wordtools import docx_text, keep_rows_together, pretty_json, sp
 from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
 from docx.text.paragraph import Paragraph
-from docx.oxml.xmlchemy import OxmlElement
+from docx.oxml import OxmlElement  # (docx.oxml.xmlchemy.OxmlElement is gone since python-docx 1.0: issue #86)
 from lib.common.cmdline import CommandLines
 
 

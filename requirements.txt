@@ -3,7 +3,7 @@ urllib3
 requests
 docx2pdf
 docx2txt
-python-docx==0.8.11
+python-docx>=0.8.11,<2
 # optional: AST based API / parameter extraction (the tool falls back to regular expressions without them)
 tree-sitter>=0.25; python_version >= "3.10"
 tree-sitter-javascript>=0.25; python_version >= "3.10"
