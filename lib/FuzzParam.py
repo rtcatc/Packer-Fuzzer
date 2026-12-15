@@ -26,7 +26,7 @@ import re
 import string
 from collections import defaultdict
 
-from lib.common import readConfig
+from lib.common import jsast, readConfig
 from lib.common.CreatLog import creatLog
 from lib.common.cmdline import peek_options
 from lib.Database import DatabaseType
@@ -201,6 +201,7 @@ class FuzzerParam():
         self.log = creatLog().get_logger()
         self.texts = []
         self.index = defaultdict(list)  # "last/two segments" -> [(file no, start, end, literal)]
+        self.endpoints = defaultdict(list)  # "last/two segments" -> [jsast.Endpoint] seen by the syntax tree
         self.fileext = ""
 
     # --------------------------------------------------------------- defaults
@@ -233,14 +234,38 @@ class FuzzerParam():
             self.index["/".join(parts[-2:])].append(entry)
             self.index[parts[-1]].append(entry)
 
+    @staticmethod
+    def _key(path):
+        parts = [p for p in path.split("?")[0].split("#")[0].split("/") if p]
+        return parts, "/".join(parts[-2:])
+
+    def add_endpoints(self, endpoints):
+        """Index the requests found by the syntax tree (method, payload names) by the end of their path."""
+        for endpoint in endpoints:
+            parts, key = self._key(endpoint.url)
+            if parts:
+                self.endpoints[key].append(endpoint)
+
+    def ast_hits(self, api_path):
+        parts, key = self._key(api_path)
+        if not parts:
+            return []
+        if self.fileext and parts[-1].endswith(self.fileext):
+            parts[-1] = parts[-1][:-len(self.fileext)]
+            key = "/".join(parts[-2:])
+        return (self.endpoints.get(key) or self.endpoints.get(parts[-1]) or [])[:MAX_HITS]
+
     def load(self):
         """Read every project file once and index it."""
         self.texts = []
         self.index.clear()
+        self.endpoints.clear()
         for file_path in DatabaseType(self.projectTag).projectFiles():
             try:
                 with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                     self.add_text(f.read())
+                if jsast.available():
+                    self.add_endpoints(jsast.analyze_file(file_path).endpoints)  # cached by ApiCollect already
             except OSError as e:
                 self.log.error("[Err] %s" % e)
 
@@ -371,6 +396,13 @@ class FuzzerParam():
             known_empty = known_empty or structured
             if segment:
                 segments.append(segment)
+        for endpoint in self.ast_hits(path):  # what the syntax tree read from the call itself
+            if endpoint.method:
+                kinds.append("post" if endpoint.method in ("POST", "PUT", "PATCH") else "get")
+            for group in ("query", "body"):
+                for name, literal in endpoint.params.get(group, []):
+                    params.append((name, "v" if literal is None else (literal if re.fullmatch(r"-?\d+(\.\d+)?", literal) else '"%s"' % literal)))
+            known_empty = known_empty or endpoint.structured
         kind = "post" if "post" in kinds else ("get" if kinds else ("post" if success == 2 else "get"))
 
         seen, entries = set(), []

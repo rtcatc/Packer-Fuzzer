@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from urllib.parse import urlparse
 
-from lib.common import readConfig
+from lib.common import jsast, readConfig
 from lib.common.CreatLog import creatLog
 from lib.common.utils import Utils
 from lib.Database import DatabaseType
@@ -43,6 +43,10 @@ DATE_FORMAT_RE = re.compile(r'^(?:[YMDHhmsdyaA]{1,4}[/.:-]){1,2}[YMDHhmsdyaA]{1,
 # whitespace, regex / markup / quoting characters, and CJK or full-width text (UI labels like "展开/折叠")
 NOT_PATH_CHARS = re.compile(r'[\s\\<>|^()\[\]*,;"\'`\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]')
 MAX_API_LENGTH = 200
+# files that are never an API; matched with ``endswith`` (the config's ``apiExts`` is matched as a substring and
+# cannot take short entries such as ".map" without rejecting ".mapper")
+STATIC_FILE_EXTS = (".afm", ".webp", ".ico", ".map", ".wasm", ".swf", ".pdf", ".avi", ".mov", ".wav", ".ogg",
+                    ".webm", ".m4a", ".apk", ".exe", ".dmg", ".zip", ".rar", ".7z", ".gz", ".tar", ".html", ".htm")
 
 
 def is_plausible_api(path):
@@ -78,6 +82,7 @@ class Apicollect():
         self.options = options
         self.projectTag = projectTag
         self.apiExts = readConfig.ReadConfig().getList('blacklist', 'apiExts')
+        self.static_exts = tuple(e for e in self.apiExts if len(e) > 1 and e.startswith(".")) + STATIC_FILE_EXTS
         self.log = creatLog().get_logger()
         self.baseUrlPaths = []  # in order of discovery, "/" always first
         self.baseUrlCounts = Counter()
@@ -126,17 +131,43 @@ class Apicollect():
         return [s for s in VIOLENT_REGEX.findall(text)
                 if '/' in s and is_plausible_api(s) and self.is_clean(s)]
 
+    def normalize_base(self, base):
+        """The base directory a ``baseURL`` / ``url =`` value stands for, or ``None`` when it is no base."""
+        if base == '' or '/' not in base or base == "/" or not 3 < len(base) < 20:
+            return None
+        if not self.is_clean(base):
+            return None
+        base = base.lstrip("/") if base[0] == "/" else base
+        return base.split("?")[0]
+
     def extract_base_urls(self, text):
         found = []
         for regx in BASE_URL_REGEXES:
             for base in regx.findall(text):
-                if base == '' or '/' not in base or base == "/" or not 3 < len(base) < 20:
-                    continue
-                if not self.is_clean(base):
-                    continue
-                base = base.lstrip("/") if base[0] == "/" else base
-                found.append(base.split("?")[0])
+                base = self.normalize_base(base)
+                if base is not None:
+                    found.append(base)
         return found
+
+    def astCollect(self, filePath):
+        """Add the requests the syntax tree of ``filePath`` shows (method and parameters are used later by
+        FuzzParam).  Returns ``True`` when the file parsed cleanly, i.e. the regular expressions are not needed:
+        in a real-site comparison everything they found beyond the tree's result was a route name, a JSON-schema
+        keyword or an image."""
+        if not jsast.available():
+            return False
+        analysis = jsast.analyze_file(filePath)
+        for endpoint in analysis.endpoints:
+            path = endpoint.url.split("?")[0].split("#")[0]
+            if "/" not in path or not is_plausible_api(path) or path.lower().endswith(self.static_exts):
+                continue
+            self._add_api(path, filePath)
+        if self.options.baseurl is None:
+            for base in analysis.base_urls:
+                base = self.normalize_base(base)
+                if base is not None:
+                    self.baseUrlCounts[base] += 1
+        return analysis.ok
 
     def apiCollect(self, filePath, text=None):
         if text is None:
@@ -260,10 +291,12 @@ class Apicollect():
     def apireCoverStart(self):
         db = DatabaseType(self.projectTag)
         texts = {}  # each file is read once (the original read every file two or three times)
+        jsast.prefetch(list(db.projectFiles()))  # syntax trees of all files in parallel; the loop below hits the cache
         for file_path in db.projectFiles():
             try:
                 texts[file_path] = self._read(file_path)
-                self.apiCollect(file_path, texts[file_path])
+                if not self.astCollect(file_path):  # no tree-sitter / the file did not parse: regular expressions
+                    self.apiCollect(file_path, texts[file_path])
                 self.getBaseurl(file_path, texts[file_path])
             except Exception as e:
                 self.log.error("[Err] %s" % e)

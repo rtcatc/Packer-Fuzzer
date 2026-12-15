@@ -69,6 +69,17 @@
    pip3 install -r requirements.txt
    ```
 
+## 🧬 基于语法树的 API 与参数提取
+
+安装了`tree-sitter`（见`requirements.txt`，可选）后，本工具会用 JavaScript 语法树分析每个 JS 文件，而不仅仅依赖正则：
+
+- 还原`get/post/put/delete/patch/request/fetch/$.ajax/xhr.open`以及`{url, method, data, params}`配置对象的**请求方法、URL 与参数名**；
+- 折叠字符串拼接、模板字符串、`.concat()`、文件内的常量（`baseUrl + "/api/x"` → `/api/x`）；
+- 对 Vite / Rollup / esbuild（`import()`、`__vite__mapDeps`）和未压缩的 webpack 5 加载器同样适用；
+- 解析失败的文件、或未安装`tree-sitter`时，自动回退到原有的正则流程（环境变量`PACKER_FUZZER_NO_AST=1`可强制关闭）。
+
+敏感信息（`INFO`）规则也已重写：按"值的格式"（阿里云`LTAI`、`AKIA`、JWT、私钥正文、Webhook 等）与"键名 + 校验过的值"识别，不再把代码片段、界面文案当成密钥。
+
 ## 🧪 本地测试与被动检查
 
 ```bash

@@ -1,11 +1,11 @@
 # !/usr/bin/env python3
 # -*- encoding: utf-8 -*-
-"""Sensitive strings left in the downloaded JS (API keys, tokens, private key headers, ...).
+"""Sensitive strings left in the downloaded JS (API keys, tokens, passwords, private key headers, ...).
 
-``config.ini``'s ``[infoTest] info`` is a list of ``marker§§§label`` pairs; each marker is
-looked for as ``marker\\s?[=:]\\s?['"](value)['"]`` and every match is reported unless the
-captured value trips the ``infoFilter`` word list (placeholders such as ``xxx``, or a line
-that is itself a comment/error string rather than a real secret).
+``config.ini``'s ``[infoTest] info`` is a list of ``marker§§§label`` pairs naming the *words* of sensitive keys
+(``appSecret``, ``access_token`` ...); ``infoFilter`` lists placeholder values to ignore.  The matching itself
+lives in :mod:`lib.vuln.secrets` (value shapes such as ``LTAI...`` / JWT / private key headers, plus key/value
+pairs whose value is validated) - the old ``marker = "anything"`` expression reported code fragments and UI labels.
 """
 
 import os
@@ -14,6 +14,7 @@ import re
 from lib.common import readConfig
 from lib.common.CreatLog import creatLog
 from lib.Database import DatabaseType, NO_API
+from lib.vuln import secrets
 
 SNIPPET_RADIUS = 77
 
@@ -23,22 +24,15 @@ class InfoTest():
     def __init__(self, projectTag):
         self.projectTag = projectTag
         reader = readConfig.ReadConfig()
-        self.markers = [tuple(item.split("§§§", 1)) for item in reader.getList('infoTest', 'info')]
+        self.markers = secrets.compile_markers(tuple(item.split("§§§", 1)) for item in reader.getList('infoTest', 'info')
+                                               if "§§§" in item)
         self.info_filters = reader.getList('infoTest', 'infoFilter')
         self.log = creatLog().get_logger()
 
     def findings(self, text):
-        """``[(value, snippet, label)]`` for every marker that matches ``text`` and is not filtered out."""
+        """``[(value, snippet, label)]`` for every credential found in ``text``."""
         found = []
-        for marker, label in self.markers:
-            regex = re.compile(re.escape(marker) + r"""\s?[=:]\s?['"](.*?)['"]""")
-            m = regex.search(text)
-            if not m:
-                continue
-            value = m.group(1)
-            if not value or any(word in value for word in self.info_filters):
-                continue
-            start = m.start()
+        for value, start, label in secrets.scan(text, self.markers, self.info_filters):
             snippet = text[max(0, start - SNIPPET_RADIUS):start + SNIPPET_RADIUS].replace("'", '"')
             found.append((value, snippet, label))
         return found
