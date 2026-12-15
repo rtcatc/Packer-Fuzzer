@@ -63,6 +63,9 @@ HEXISH_RE = re.compile(r'^[0-9a-fA-F-]{16,}$')
 KEY_ROOTS = ("secret", "passw", "pwd", "token", "key", "mqtt", "redis", "mail", "client", "credential")
 CODE_START = ("+", ".", "&", "?", ",", ")", "(", "=", "@")
 TOKEN_TYPE_RE = re.compile(r'^[A-Za-z@][\w$-]*(?:\.[\w$-]+)+$')   # keyword.$0, comment.line.doc: lexer token classes
+CSS_MODULE_RE = re.compile(r'^[A-Za-z][\w-]*__[\w-]{4,}$')   # password__yDbr3CWL: a CSS-modules class name, not a value
+# Algolia DocSearch: the ``apiKey`` next to its ``indexName`` / ``appId`` is a search-only key that is public by design
+PUBLIC_KEY_CONTEXT_RE = re.compile(r'docsearch|indexName|algolia', re.I)
 AUTHOR_BEFORE_RE = re.compile(r'(?:name|author|maintainer|contributor)s?["\']?\s*:\s*["\'][^"\']{2,60}["\']\s*,\s*["\']?$', re.I)
 MIN_SECRET_LENGTH = 8
 MIN_ENTROPY = 3.0
@@ -103,6 +106,8 @@ def plausible_value(kind, key, value, filters=()):
     for word in filters:  # user supplied: exact placeholders, or phrases (anything with a space) anywhere
         if low == word.lower() or (" " in word and word.lower() in low):
             return False
+    if CSS_MODULE_RE.match(stripped):
+        return False
     if CJK_RE.search(stripped) or "${" in stripped or "{{" in stripped or stripped.startswith(("<", "/", "./", "#", "%")):
         return False
     if re.fullmatch(r'[*xX•·]+', stripped) or len(set(stripped)) < 3:
@@ -182,6 +187,8 @@ def scan(text, markers, filters=()):
                 continue
             if kind == "email" and AUTHOR_BEFORE_RE.search(text, max(0, m.start() - 90), m.start()):
                 continue  # {name: "Jane Doe", email: "jane@..."}: the metadata of a bundled library
+            if label == "API Key" and PUBLIC_KEY_CONTEXT_RE.search(text, max(0, m.start() - 200), m.end() + 200):
+                continue  # a search-only DocSearch key sits right beside its index name
             add(value, m.start(), label)
     found.sort(key=lambda item: item[1])
     return found

@@ -8,6 +8,7 @@ MARKERS = secrets.compile_markers([
     ("password", "Password Info"), ("email", "email address"), ("AccessKeyId", "Access Key Id"),
     ("secret", "secret Key"), ("token", "token"), ("appSecret", "App Secret"), ("client_id", "Client id"),
     ("accesstoken", "Access Token"), ("APP_KEY", "Third APP Key"), ("MQTT", "MQTT"),
+    ("apikey", "API Key"),
 ])
 
 
@@ -66,6 +67,9 @@ def test_key_value_pairs(code, label):
     '{name:"Fedor Indutny",email:"fedor@indutny.com"}',     # metadata of a bundled library
     '{email:"user@example.com",mail:"name@domain.com"}',     # placeholders
     'var t=this.$t("login.password"),s={secret:t}',
+    '{"password":"password__yDbr3CWL","secret":"secret__a1B2c3D4"}',                       # CSS-modules class names
+    'docsearch({appId:"BH4D9OD16A",apiKey:"c23eb8e7895f42b3e8bd7f55ce46ae28",indexName:"vue"})',  # public search-only key
+    'e.jsx(x,{apiKey:"cccb861b286b414a9a2b9bbeaa5c1a3f",indexName:"webpack",appId:"X"})',
 ])
 def test_false_positives_seen_on_real_bundles_stay_quiet(code):
     assert scan(code) == []
@@ -90,3 +94,12 @@ def test_scan_is_fast_on_a_huge_one_line_file():
     started = time.time()
     assert scan(text) == [("Aliyun AccessKey Id", "LTAI5tFixtureKey1234")]
     assert time.time() - started < 5
+
+
+def test_a_real_api_key_without_a_docsearch_context_is_still_reported():
+    assert ("API Key", "c23eb8e7895f42b3e8bd7f55ce46ae28") in scan('var cfg={apiKey:"c23eb8e7895f42b3e8bd7f55ce46ae28",region:"eu"}')
+
+
+def test_demo_credentials_in_a_login_form_are_reported():
+    """The RuoYi demo ships {username:"admin",password:"admin123"} in its login page."""
+    assert ("Password Info", "admin123") in scan('loginForm:{username:"admin",password:"admin123",rememberMe:!1}')
