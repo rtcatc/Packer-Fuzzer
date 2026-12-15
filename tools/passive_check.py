@@ -114,15 +114,19 @@ class Guard:
         return True
 
 
-def install_guard(guard):
+def install_guard(guard, concurrency=4):
+    """Route every request of the pipeline through ``guard`` and never have more than ``concurrency`` in flight."""
+    import threading
     import requests
     import lib.common.http as http_module
     original = http_module.HttpClient.request
+    slots = threading.BoundedSemaphore(max(1, concurrency))  # the pipeline fetches with 20 threads: too rude for a third party
 
     def guarded(self, method, url, headers=None, timeout=None, **kwargs):
         if not guard.check(method, url):
             raise requests.ConnectionError("request refused by passive_check: %s %s" % (method, urlparse(url).netloc))
-        return original(self, method, url, headers=headers, timeout=timeout, **kwargs)
+        with slots:
+            return original(self, method, url, headers=headers, timeout=timeout, **kwargs)
 
     http_module.HttpClient.request = guarded
 
@@ -207,6 +211,7 @@ def main(argv=None):
                     help="file with one target per line (plain URL or a PackerFuzzer command line); repeatable")
     ap.add_argument("--allow-script-hosts", action="store_true", help="also GET *.js files hosted on other hosts (CDN)")
     ap.add_argument("--max-requests", type=int, default=400, help="request cap per target (default 400)")
+    ap.add_argument("--concurrency", type=int, default=4, help="requests in flight at the same time (default 4)")
     ap.add_argument("--delay", type=float, default=1.0, help="seconds to wait between targets (default 1)")
     ap.add_argument("--proxy", help="HTTP(S) proxy to use, e.g. http://127.0.0.1:8080")
     ap.add_argument("--workdir", help="directory for downloaded files (default: a fresh temporary one)")
@@ -225,7 +230,7 @@ def main(argv=None):
     from lib.FuzzParam import FuzzerParam
 
     guard = Guard(args.allow_script_hosts, args.max_requests)
-    install_guard(guard)
+    install_guard(guard, args.concurrency)
     creatLog().get_logger()
     logging.getLogger("PackerFuzzer").setLevel(logging.ERROR)
     modules = (ParseJs, CheckPacker, RecoverSpilt, Apicollect, SEP, FuzzerParam, DatabaseType)

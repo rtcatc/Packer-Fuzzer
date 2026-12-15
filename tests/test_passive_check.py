@@ -70,3 +70,31 @@ def test_guard_request_cap_and_reset():
     assert any(k.startswith("request cap") for k in g.refused)
     g.reset("b.example")
     assert g.check("GET", "https://b.example/1")
+
+
+def test_install_guard_limits_requests_in_flight(monkeypatch):
+    import threading
+    import time
+    import lib.common.http as http_module
+
+    state = {"now": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def slow(self, method, url, headers=None, timeout=None, **kwargs):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.05)
+        with lock:
+            state["now"] -= 1
+        return "ok"
+
+    monkeypatch.setattr(http_module.HttpClient, "request", slow)
+    guard = pc.Guard(False, 1000)
+    guard.reset("a.example")
+    pc.install_guard(guard, concurrency=3)
+    client = http_module.HttpClient.__new__(http_module.HttpClient)
+    threads = [threading.Thread(target=lambda: client.request("GET", "https://a.example/x")) for _ in range(12)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert 1 <= state["peak"] <= 3
