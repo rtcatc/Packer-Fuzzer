@@ -24,6 +24,15 @@ def test_html_templates_use_the_placeholder_for_the_project_footer(lang):
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
+def test_html_templates_take_the_version_from_one_place_and_lay_the_risk_box_out_with_flex(lang):
+    page = open(paths.resource("doc", "template", "html", lang + ".html"), encoding="utf-8").read()
+    assert re.search(r"Version \{tool_version\} \(", page) and not re.search(r"Version \d", page)
+    css = re.search(r"\.info2-row \{[^}]*display:\s*flex", page, re.S)
+    assert css                                                                  # cookies / headers and the risk level sit side by side
+    assert not re.search(r"\.(?:left|right)-info2 \{[^}]*(?:float|margin-left)", page, re.S)   # the old floats overlapped (50% + 8% > 45%)
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
 def test_word_templates_carry_the_copyright_line_right_after_the_notice(lang):
     texts = [p.text for p in Document(paths.resource("doc", "template", lang + ".docx")).paragraphs]
     hits = [i for i, t in enumerate(texts) if t.startswith("© {copyright_year} ")]

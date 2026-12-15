@@ -3,8 +3,8 @@
 <h3 align="center" >A scanning tool for fast and efficient security detection of websites constructed by front-end packaging tools such as Webpack</h3>
 
  <p align="center">
-    <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/python-3.X- blueviolet"></a>
-    <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Version-1.4-red" ></a>
+    <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/python-3.10%2B-blueviolet"></a>
+    <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Version-2.0.0-red" ></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/LICENSE-GPL-ff69b4" ></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/github/stars/rtcatc/Packer-Fuzzer.svg"></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Packer-Fuzzer-green" ></a>
@@ -14,7 +14,7 @@
 
 
  <p align="center">
-    <img src="demo-terminal.png" alt="DEMO" width="77%" height="77%">
+    <img src="demo-terminal.en.png" alt="DEMO" width="77%" height="77%">
  </p>
 
 
@@ -37,13 +37,41 @@ This tool supports automatic fuzzy extraction of the API corresponding to the ta
 
 And you don’t have to worry about language problems caused by internationalization. This tool comes with five major language packages (including report templates): Simplified Chinese, French, Spanish, English, and Japanese (sorted according to translation accuracy). ~~No~~Professional team translation.
 
-> Note: Currently the first version of the tool only optimizes the rules of the Webpack packager, please look forward to other packager rules.
+> Note: The rules are centred on the Webpack packager; chunks and APIs of Vite / Rollup builds are supported as well (see "How it works"), and the rules for other packagers will follow.
+
+
+
+## ✨ What is new in version 2.0
+
+- **API and parameter extraction**: a new extractor based on the JavaScript syntax tree (tree-sitter) recovers the request method, the URL and the parameter names; without tree-sitter, or for a file that cannot be parsed, the tool falls back to the original regular-expression flow;
+- **Code-split chunk recovery**: the URL expressions of code-split chunks are evaluated by a built-in pure Python evaluator, so NodeJS / node_vm2 are no longer needed and no code of the target site is ever executed; webpack 5 (also unminified) and Vite / Rollup chunks are recognised;
+- **Convergence of candidate URLs**: a few probe requests confirm which "site root / page folder × base directory" combinations really answer, and only those are expanded with all candidates, which removes most of the useless requests;
+- **Sensitive information rules**: credentials are recognised by the shape of the value, by key names and by validated values, with fewer false positives;
+- **Safe defaults**: APIs that look destructive (delete / clear ...) are only extracted and their parameters parsed, nothing is sent to them (`--unsafe` switches the protection off);
+- **Scan control**: new `--threads`, `--timeout` and `--delay`, whose defaults can be set in `config.ini`;
+- **Batch and import**: `--url-file` scans a list of targets, `--request-file` reads a raw request saved by Burp or similar tools (URL, cookies and headers);
+- **Reports**: the HTML and Word templates were revised throughout (version, dates, statistics and duration, non-JSON responses, very long content) and behave the same in the five languages;
+- **Compatibility**: Python 3.11 to 3.13 and python-docx 0.8.11 to 1.x; an automated test suite and a passive check tool were added.
+
+
+
+## 🖼 Interface and reports
+
+The terminal interface is shown at the top. After a scan the reports selected with `-r` are generated; the images below show the HTML report and the Word report (cover, summary and security recommendations) of an advanced scan of the local test target (`tests/fixtures`):
+
+ <p align="center">
+    <img src="demo-report.en.png" alt="HTML report" width="88%">
+ </p>
+
+ <p align="center">
+    <img src="demo-word.en.png" alt="Word report" width="88%">
+ </p>
 
 
 
 ## 🎸 Installation environment
 
-1. This tool is developed in Python3 language. Before running this tool, please make sure you have the `Python3.X` software and the `pip3` software installed. If you have not installed the relevant environment, you can install it through the following instructions: [https://www.runoob.com/python3/python3-install.html](https://www.runoob.com/python3/python3-install.html )
+1. This tool is developed in Python3 language. Before running this tool, Python `3.10` or later is recommended (the tests cover 3.11, 3.12 and 3.13); please make sure you have the `Python3` software and the `pip3` software installed. If you have not installed the relevant environment, you can install it through the following instructions: [https://www.runoob.com/python3/python3-install.html](https://www.runoob.com/python3/python3-install.html )
 
    MacOS users can use the following command to quickly install:
 
@@ -69,96 +97,88 @@ And you don’t have to worry about language problems caused by internationaliza
    pip3 install -r requirements.txt
    ```
 
+   `tree-sitter` and `tree-sitter-javascript` are optional dependencies (Python 3.10 or later) used by the syntax tree extraction; when they are not installed, or fail to install, the tool uses the regular-expression flow automatically.
 
 
-## 🧬 API and parameter extraction from the syntax tree
+
+## 🧬 How it works
+
+### API and parameter extraction
 
 When `tree-sitter` is installed (see `requirements.txt`, optional) the tool analyses every JS file with a JavaScript syntax tree instead of relying on regular expressions alone:
 
-- it recovers the **request method, URL and parameter names** of `get/post/put/delete/patch/request/fetch/$.ajax/xhr.open` calls and of `{url, method, data, params}` config objects;
-- it folds string concatenation, template strings, `.concat()` and constants of the file (`baseUrl + "/api/x"` → `/api/x`);
+- it recovers the **request method, URL and parameter names** of `get / post / put / delete / patch / request / fetch / $.ajax / xhr.open` calls and of `{url, method, data, params}` configuration objects;
+- it folds string concatenation, template strings, `.concat()` and constants of the file (`baseUrl + "/api/x"` gives `/api/x`);
 - it works for Vite / Rollup / esbuild builds (`import()`, `__vite__mapDeps`) and for unminified webpack 5 loaders as well;
-- files that do not parse, or a missing `tree-sitter`, fall back to the original regular-expression flow automatically (the environment variable `PACKER_FUZZER_NO_AST=1` switches the syntax tree off).
+- a file that cannot be parsed, or a missing `tree-sitter`, falls back to the original regular-expression flow; the environment variable `PACKER_FUZZER_NO_AST=1` switches the syntax tree analysis off.
 
-The sensitive information (`INFO`) rules were rewritten too: they recognise credentials by the shape of the value (Aliyun `LTAI`, `AKIA`, JWT, private key bodies, webhooks, ...) and by a key name together with a validated value, and no longer report code fragments or UI texts as secrets.
+### Convergence of candidate URLs
 
-## 🎯 Convergence of candidate URLs
+Every extracted API path has to be combined with the "site root / page folder × base directory (baseURL)" guesses. To avoid requesting every combination (almost all of which answer 404) the tool:
 
-Every extracted API path used to be combined with every "site root / page folder × base directory (baseURL)" guess and requested, and almost all of those requests were 404. Now:
+- records where every candidate came from, from the most to the least trustworthy: a call read from the syntax tree, an address built by concatenation, a regular-expression hit, any path-like string;
+- sends the few most trustworthy paths as `GET` probes to every "site root / page folder × base directory" guess (`[scan] base_probe_samples` in `config.ini`, default 6, 0 switches it off) and expands all candidates only for the guesses that really answer; the page folder is probed too, because a single page application mounted below a folder often keeps its API there; nothing is assumed without evidence;
+- drops no guess when everything answers 404, everything answers 401, the index page of a single page application answers for all, or probing is off; the behaviour is then the same as before this feature existed.
 
-- every candidate remembers where it came from (a call read from the syntax tree > an address built by concatenation > a regex hit > any path-like string); the most trustworthy paths are sent as a few `GET` probes to every "site root / page folder × base directory" guess (`[scan] base_probe_samples` in `config.ini`, default 6, 0 switches it off) and only the guesses that really answer are expanded with all candidates; the page folder is probed too, because a single page application mounted below a folder often keeps its API there, and nothing is assumed without evidence;
-- when everything answers 404, everything answers 401, the SPA's index page answers for all, or probing is off, no guess is dropped (the behaviour is then exactly what it was before the convergence existed); the passive check (`tools/passive_check.py`) never probes.
+### Protection of destructive APIs
 
-The blacklists, sensitive key names, login / upload API names ... in `config.ini` are commented and verified by `tests/test_config.py` (no duplicates, every key read by the code exists). The copyright year of the reports lives in `lib/common/about.py`.
+An API whose last two path segments contain a deleting word (`del`, `delete`, `remove`, `drop`, `clear`, `purge`, `truncate`, ...; matched word by word, so `delivery` and `dropDown` are not affected) is listed in the report and its parameters are parsed, but by default **no request is sent to it** and it takes no part in the unauthorised access, horizontal override, weak password or SQL injection tests, so that no data is deleted by mistake. Use `--unsafe`, or set `[scan] destructive_protection = off` in `config.ini`, to test them; `destructive_words` adds your own words.
 
-## 🧪 Local tests and passive checks
+### Recognition of sensitive information
 
-```bash
-pip3 install -r requirements-dev.txt
-python3 -m pytest tests -q
-```
+The information disclosure (`INFO`) rules recognise credentials by the shape of the value (Aliyun `LTAI`, `AKIA`, `AKID`, `AIza`, GitHub tokens, JWT, private key bodies, webhooks, credentials inside URLs, ...) and by a key name together with a validated value; code fragments, interface texts and style class names are not reported as secrets.
 
-The test suite only scans the local target started by `tests/fixtures/webpack_site.py`, bound to `127.0.0.1`; everything it writes goes to a temporary directory (the environment variable `PACKER_FUZZER_WORKDIR` changes the output directory, the project directory is still the default).
 
-To check on a batch of real sites whether "JS fetching / chunk recovery / API extraction / parameter extraction" works, without any vulnerability test, use the passive check tool:
-
-```bash
-python3 tools/passive_check.py --history ~/old_commands.txt --allow-script-hosts --out result.json
-```
-
-- every line of the input file is a URL or an old `PackerFuzzer.py ...` command line (only `-u` and `-j` are read, the credentials in `-c/-d/-h` are always ignored and never sent);
-- only `GET` requests, only to the target site itself (`--allow-script-hosts` also allows `*.js` files of other hosts), with a request cap per site (`--max-requests`, 400 by default);
-- it never probes the discovered APIs and never brute-forces chunk numbers; when a line carries a `-j` list, the list is taken as the chunks the page really loads and the recovery recall is reported.
 
 ## 🦁 Parameter introduction
 
 You can use the `python3 PackerFuzzer.py [options]` command to run this tool. The content of `options` is as follows:
 
---h (--help)
+-h (--help)
 
   Help command, no additional parameters, view all the parameters supported by this tool and their corresponding introduction;
 
---u (--url)
+-u (--url)
 
   The URL path of the website to be scanned is a required option, for example: `-u https://demo.poc-sir.com`;
 
---c (--cookie)
+-c (--cookie)
 
   Additional cookies content, can be empty, if filled in, it will be passed globally, for example: `-c "POC=666;SIR=233"`;
 
---d (--head)
+-d (--head)
 
   Additional HTTP header content, which can be empty, if filled in, it will be passed in globally, the default is `Cache-Control:no-cache`, for example: `-d "Token:3VHJ32HF0"`;
 
---l (--lang)
+-l (--lang)
 
   Language option, when it is empty, the system will automatically select the corresponding language option, if there is no corresponding language pack, it will automatically switch to the English interface. The available language packs are: Simplified Chinese (zh), French (fr), Spanish (es), English (en), Japanese (ja), for example: `-l zh`;
 
---t (--type)
+-t (--type)
 
   It is divided into basic version and advanced version. When it is empty, the basic version is used by default. The advanced version will rescan all APIs and fuzzy extract the corresponding parameters of the API, and perform: SQL injection vulnerabilities, horizontal unauthorized vulnerabilities, weak password vulnerabilities, and arbitrary file upload vulnerabilities. You can use the `adv` option to enter the advanced version, for example: `-t adv`;
 
---p (--proxy)
+-p (--proxy)
 
   Global proxy, can be empty, if you fill in, use proxy IP globally, for example: `-p https://hack.cool:8080`;
 
---j (--js)
+-j (--js)
 
   Additional JS file, can be empty, when you think there are other JS files that need to be analyzed by this tool, you can use this option, for example: `-j https://demo.poc-sir.com/js/index.js, https://demo.poc-sir.com/js/vue.js`;
 
---b (--base)
+-b (--base)
 
   Specify the middle part of the API (for example, when an API is: https://demo.poc-sir.com/v1_api/login, its basedir is: v1_api), it can be empty, when you think the automatically extracted basedir of this tool is not accurate , You can use this option, for example: `-b v1_api`;
 
---r (--report)
+-r (--report)
 
   Specify the report format to be generated. When it is empty, HTML and DOC format reports are generated by default. Available report formats are: html, doc, pdf, txt, for example: `-r html,pdf`;
 
---e (--ext)
+-e (--ext)
 
   Whether to enable the extension plug-in option, this tool supports users to self-write plug-ins and save them in the `ext` directory (for how to write, please refer to the `demo.py` file in the corresponding directory). The default is off. When the user uses the `on` command to open, the tool will automatically execute the plug-ins in the corresponding directory, for example: `-e on`;
 
---f (--flag)
+-f (--flag)
 
   The SSL connection security option, when it is empty, is closed by default. In this state, all insecure connections will be blocked. If you want to ignore the SSL security status, you can use the `1` command to enable it, and all certificate errors will be ignored, for example: `-f 1`;
 
@@ -186,6 +206,56 @@ You can use the `python3 PackerFuzzer.py [options]` command to run this tool. Th
 
   Api extension option, you can use this option to add a specific extension to all APIs to deal with the situation that the extension extraction is missing when extracting the API, for example: when the extracted API is `https://pocsir.com:777/v1/info`, pass in `--fe .json`, the tool will automatically convert the API to `https://pocsir.com:777/v1/info.json` for scanning and detection.
 
+--th (--threads)
+
+  Upper limit of the requests in flight of every thread pool. It only lowers the built-in concurrency of the modules (20 per module by default) and never raises it. Lower it for targets that rate limit, for example: `--threads 1`; the default can be set with `[scan] threads` in `config.ini`, the command line wins;
+
+--to (--timeout)
+
+  One timeout in seconds for every request, replacing the built-in values of the modules (6 seconds for APIs, 20 seconds for scripts), for example: `--timeout 15`; the default can be set with `[scan] timeout`;
+
+--delay
+
+  Seconds to wait before every request. Together with `--threads 1` it sends one request every N seconds, for example: `--threads 1 --delay 0.5`; the default can be set with `[scan] delay`;
+
+--unsafe
+
+  Also send requests to APIs that look destructive (delete / clear ...). By default these APIs are only listed in the report and their parameters parsed, they are never requested. **Use it only with authorisation, and only when the tests cannot cause data loss**;
+
+--uf (--url-file)
+
+  Batch scan: a file with one target URL per line; blank lines and lines starting with `#` are ignored and duplicates are dropped. The targets are scanned one after the other, a target that cannot be reached does not stop the others (the exit code is 2 if any target could not be reached); together with `-s` every target gets its own report named `name_number`, for example: `--url-file urls.txt -s batch`;
+
+--rf (--request-file)
+
+  Reads a raw HTTP request saved by Burp Suite or similar tools and takes the target URL (made of the request line and `Host`; the scheme comes from `Origin` / `Referer`, otherwise https when the host ends with `:443` and http when not), the `Cookie` (several `Cookie` headers are joined) and all other request headers (`Authorization`, `User-Agent`, custom headers, ... which are sent with every request) from it. Headers the tool has to decide itself (`Host`, `Content-Length`, `Content-Type`, `Connection`, `Accept-Encoding`, ...) are ignored and the body is not used; an explicit `-u` or `-c` on the command line wins over the file, for example: `--request-file req.txt -t adv`.
+
+
+
+## ⚙️ Configuration file
+
+The lists in `config.ini` are separated by commas and full lines starting with `#` are comments. The main settings are listed below (the comments in the file describe all of them, and `tests/test_config.py` verifies the file):
+
+| Section | Key | Default | Description |
+| --- | --- | --- | --- |
+| `[scan]` | `base_probe_samples` | `6` | Probes sent to every "site root / page folder × base directory" guess during the convergence of candidate URLs; `0` switches the convergence off and expands everything |
+| `[scan]` | `exit_ip_lookup` | `on` | Whether the egress IP (shown as the scan IP in the reports) is looked up at a third-party service; with `off` nothing is asked and the reports show `127.0.0.1` |
+| `[scan]` | `threads` / `timeout` / `delay` | `0` | Defaults of the concurrency limit, the request timeout (seconds) and the pause between requests (seconds); `0` keeps the built-in values of each module, the command line wins |
+| `[scan]` | `destructive_protection` | `on` | Protection of destructive APIs (see above); `--unsafe` switches it off for one run |
+| `[scan]` | `destructive_words` | `shanchu,qingkong` | Additional destructive words, matched word by word against the last two path segments |
+| `[recover]` | `brute_force_range` | `500` | Chunk numbers tried around every known `<number>.<hash>.js` file when the loader does not name its chunks |
+| `[recover]` | `probe_range` | `1000` | Chunk numbers tried when a loader expression has no list of numbers at all |
+| `[recover]` | `max_static_refs` | `1500` | Most chunk files named in string literals (Vite / Rollup) fetched per scan |
+| `[report]` | `word_max_cell_lines` / `word_max_cell_chars` | `40` / `2500` | Most lines / characters of one request or response kept in a cell of the Word report; the rest is cut and a note is added (the HTML report keeps everything) |
+| `[blacklist]` | `filename` / `domain` | built-in lists | Scripts that are never downloaded: the file name or the host name contains one of the entries (third-party libraries, analytics and map SDKs, ...) |
+| `[blacklist]` | `apiExts` / `staticExts` | built-in lists | Candidates containing these characters or suffixes are dropped; candidates ending with these suffixes are files, not APIs |
+| `[vulnTest]` | `resultFilter` / `unauth_not_sure` / `login` | built-in lists | Words of a response that tell a login wall from an unauthorised access, an uncertain finding, and a successful weak-password login |
+| `[infoTest]` | `info` / `infoFilter` | built-in lists | Sensitive key names and their meaning; placeholder values to ignore |
+| `[FuzzerParam]` | `param` / `default` | built-in lists | Words never taken as request parameters; parameter names that get a number as default value |
+| `[vuln]` | `passwordtest_list` etc. | built-in lists | Login API names, account and password fields of the weak-password test, and API names and success / failure words of the file upload test |
+
+In addition, the environment variable `PACKER_FUZZER_WORKDIR` changes the directory of reports, logs and cache (the project directory by default), `PACKER_FUZZER_OFFLINE=1` skips the egress IP lookup and `PACKER_FUZZER_NO_AST=1` switches the syntax tree analysis off.
+
 
 
 ## 🎯 Use skills
@@ -194,7 +264,34 @@ You can use the `python3 PackerFuzzer.py [options]` command to run this tool. Th
 - We recommend that you increase the success rate of API splicing and reduce the number of packages sent by customizing `baseurl`. It is not difficult to find `baseurl`, you only need to trigger any API in the corresponding target site and observe the missing part to find it quickly;
 - We do not recommend that you use the advanced mode of this tool on larger and more complex sites, because in some cases the advanced mode will consume an unusually large amount of time to constantly perform regular matching in the background, thus making the tool fall into a fake card Dead state;
 - When you encounter that the APIs of site A are in site B: you can directly use the `--ah (--apihost)` command of this tool to customize the API server address;
+- When the target rate limits, or requests time out as soon as they are sent, lower the concurrency, relax the timeout and add a pause, for example: `--threads 1 --timeout 20 --delay 0.5`;
+- When the target uses a self-signed, expired or mismatched certificate, run again with `-f 1` to ignore the certificate check;
+- Use `--url-file` to scan a list of targets one after the other; when a logged-in request was captured with Burp or a similar tool, `--request-file` imports its URL, cookies and headers at once;
+- When you only want to confirm that "JS fetching, chunk recovery, API and parameter extraction" work, without any test against the target, use the passive check tool (see "Development and tests" below);
 - When you are unable to create and read the database under Windows environment, you can right-click on `Run as administrator`. Please also pay attention to permission issues when you are under Linux/Mac. It is recommended to use the `sudo` command.
+
+
+
+## 🧪 Development and tests
+
+```bash
+pip3 install -r requirements-dev.txt
+python3 -m pytest tests -q
+```
+
+The test suite only scans the local target started by `tests/fixtures/webpack_site.py`, bound to `127.0.0.1` (webpack and Vite pages, hostile responses, plain-text and long responses, a self-signed certificate, ...); everything it writes goes to a temporary directory. Without `tree-sitter` the tests that depend on the syntax tree are skipped.
+
+`tools/passive_check.py` checks on a batch of sites whether "JS fetching, chunk recovery, API extraction and parameter extraction" work, without any vulnerability test:
+
+```bash
+python3 tools/passive_check.py --history ~/old_commands.txt --allow-script-hosts --out result.json
+```
+
+- every line of the input file is a URL or an old `PackerFuzzer.py ...` command line (only `-u` and `-j` are read, the credentials in `-c`, `-d` and `-h` are always ignored and never sent);
+- only `GET` requests are sent, only to the target site itself (`--allow-script-hosts` also allows `*.js` files of other hosts), with a request cap per site (`--max-requests`, 400 by default);
+- it never probes the discovered APIs and never guesses chunk numbers; when a line carries a `-j` list, the list is taken as the chunks the page really loads and the recovery recall is reported.
+
+Test only targets you own or are authorised to test.
 
 
 
@@ -273,3 +370,29 @@ When submitting, in order to facilitate our judgment, please attach the correspo
   6. Added data content customization function during POST request;
 
   7. Added the function of customizing the Api server address.
+
+- v2.0.0 2026/12/15
+
+  1. Added API and parameter extraction based on the JavaScript syntax tree (tree-sitter), with an automatic fallback to the regular-expression flow when it is not installed or a file cannot be parsed;
+
+  2. The URL expressions of code-split chunks are now evaluated by a built-in pure Python evaluator, the NodeJS / node_vm2 dependency was removed; webpack 5 and Vite / Rollup chunks are recognised;
+
+  3. Added the convergence of candidate URLs: candidates are graded by evidence and a few probes confirm the BaseDir, which removes useless requests;
+
+  4. Rewrote the sensitive information rules: values are recognised by shape and by key names and validated, with fewer false positives;
+
+  5. Added `--threads`, `--timeout` and `--delay`, with defaults in `config.ini`;
+
+  6. Added `--url-file` for batch scans and `--request-file` for importing a raw request;
+
+  7. APIs that look destructive (delete / clear ...) are only parsed and never requested by default; added `--unsafe`;
+
+  8. HTML report: fixed the failure to generate a report when only some kinds of vulnerabilities were found, every part is built independently, fixed the vulnerability pie chart, the version display and the layout of the summary;
+
+  9. Word report: updated the dates, version, copyright year and document properties of the templates, unified the vulnerability statistics and the duration, fixed the SQL injection entries, the details that stopped at a non-JSON response and the duplicated upload advice, and truncated very long content;
+
+  10. Fixed several problems: a clear message for self-signed / expired certificates, a cache and a timeout for the egress IP lookup, an exception when a database query finds nothing, write errors for paths with special characters, a wrong chunk name extraction, subscripting of the `options` object, and compatibility with python-docx 1.x;
+
+  11. Added the `tests/` automated test suite (with a local test target) and the passive check tool `tools/passive_check.py`; Python 3.11 to 3.13 are supported;
+
+  12. The version and the copyright year are managed in one place, `lib/common/about.py`.

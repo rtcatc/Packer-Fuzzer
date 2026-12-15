@@ -95,7 +95,7 @@ class Creat_suggest():
             run.font.name = "Arial"
             run.font.size = Pt(14)
             run.font.bold = True
-            run2 = para2.add_run("◆ " + Utils().getMyWord("{r_sug_upload_2}") + "\n" + "◆ " + Utils().getMyWord("{r_sug_upload_2}") + "\n" + Utils().getMyWord("{r_sug_upload_3}") + "\n")
+            run2 = para2.add_run("".join("◆ " + Utils().getMyWord("{r_sug_upload_%d}" % n) + "\n" for n in (2, 3, 4)))
             run2.font.name = "Arial"
             run2.font.size = Pt(10)
             self.creat_num = self.creat_num + 1

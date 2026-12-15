@@ -1154,7 +1154,7 @@ class CreatHtml():
                       </div>
                     </div>
                     <br><br>
-                      <div>
+                      <div class="info2-row">
                         <div class="left-info2">
                           <ul>
                             <li>%s：{extra_cookie}</li><br>
@@ -1543,6 +1543,7 @@ class CreatHtml():
         html_str = html_str.replace("{suggest_foryou}", suggest_whole[0])
         html_str = html_str.replace("{suggest_nav}", suggest_whole[1])
         html_str = html_str.replace("{copyright_year}", about.COPYRIGHT_YEAR)
+        html_str = html_str.replace("{tool_version}", about.VERSION)
         html_str = html_str.replace("{report_host}", html.escape(str(DatabaseType(self.projectTag).getInfo("host", "")), quote=True))
         return html_str
 

@@ -83,6 +83,19 @@ def test_binary_request_bodies_are_collapsed_and_huge_responses_truncated(adv_re
     assert os.path.getsize(adv_report) < 120_000                            # not 60 KB per table cell
 
 
+def test_the_upload_advice_lists_each_recommendation_once(adv_report):
+    """The Word advice printed the whitelist line twice and never the OSS one (the HTML report had all of them)."""
+    from configparser import ConfigParser
+    from lib.common import paths
+    parser = ConfigParser(interpolation=None)
+    parser.read(paths.resource("doc", "lang.ini"), encoding="utf-8")
+    _, texts = paragraphs(adv_report)
+    joined = "\n".join(texts)
+    for n in (2, 3, 4):
+        line = parser["en"]["{r_sug_upload_%d}" % n]
+        assert joined.count(line) == 1, line
+
+
 def test_every_finding_still_appears_when_one_has_a_text_answer(adv_report):
     document, texts = paragraphs(adv_report)
     headings = [t for t in texts if re.match(r"^2\.\d+ ", t.strip())]

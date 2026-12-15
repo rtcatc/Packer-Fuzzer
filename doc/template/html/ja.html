@@ -71,7 +71,7 @@
         <!-- Sidebar user panel (optional) -->
       <div class="user-panel mt-3 pb-3 mb-3 d-flex">
         <div class="info">
-          <a class="d-block">Version 1.4 (日本語 ja_JP)</a>
+          <a class="d-block">Version {tool_version} (日本語 ja_JP)</a>
         </div>
       </div>
 
@@ -301,13 +301,18 @@
                       .right-info {
                         margin-left: 5%;
                       }
+                      .info2-row {
+                        display: flex;
+                        align-items: flex-start;
+                        gap: 4%;
+                      }
                       .left-info2 {
-                        float: left;
-                        width: 50%;
-                        margin-left: 8%;
+                        flex: 1 1 55%;
+                        min-width: 0;
                       }
                       .right-info2 {
-                        margin-left: 45%;
+                        flex: 0 1 40%;
+                        min-width: 0;
                       }
                     </style>
                     <div class="left-info">
