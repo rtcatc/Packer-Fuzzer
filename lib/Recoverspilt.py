@@ -29,6 +29,56 @@ ENDS_WITH_JS_RE = re.compile(r'\.js\s*["\'`]\s*\)*\s*$')
 CHUNK_CALL_RE = re.compile(r'[\w$]\.e\(\s*(?:/\*.*?\*/\s*)?("(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|\d+)\s*\)')
 UNKNOWN_ID = 987654321  # an id no real chunk has: used to tell "complete map" from "open expression"
 
+# Vite / Rollup / esbuild: no loader function, the code simply names its chunks in string literals
+#   import("./util-Ab12Cd.js")      import{a as b}from"./vendor-Ef34.js"
+#   const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/a-X1.js","assets/b-Y2.css"])))=>i.map(i=>d[i])
+DYNAMIC_IMPORT_RE = re.compile(r'\bimport\(\s*(?:/\*.*?\*/\s*)?["\']([^"\'\s\\$`]{1,200}\.m?js)(?:\?[^"\'\s]*)?["\']')
+STATIC_IMPORT_RE = re.compile(r'\bfrom\s*["\'](\.{0,2}/[^"\'\s\\$`]{1,200}\.m?js)(?:\?[^"\'\s]*)?["\']')
+MAP_DEPS_RE = re.compile(r'__vite__mapDeps\s*=')
+LITERAL_JS_RE = re.compile(r'"([^"\\\s$`]{1,200}?\.m?js)"')
+MAX_STATIC_REFS = 1500  # per scan: a safety net, real sites name a few hundred chunks at most
+
+
+def static_chunk_refs(text):
+    """Script files the code names in plain string literals (import() calls, ESM imports, Vite's mapDeps)."""
+    found = {}
+    for m in DYNAMIC_IMPORT_RE.finditer(text):
+        found[m.group(1)] = None
+    for m in STATIC_IMPORT_RE.finditer(text):
+        found[m.group(1)] = None
+    for m in MAP_DEPS_RE.finditer(text):
+        window = text[m.end():m.end() + 600]
+        start = window.find("[")
+        if start < 0:
+            continue
+        begin = m.end() + start
+        end = scan_expression(text, begin)
+        for literal in LITERAL_JS_RE.findall(text[begin:end]):
+            found[literal] = None
+    return list(found)
+
+
+def static_ref_urls(importer_url, literal, page_url=None):
+    """Candidate URLs of one literal, most likely first (the browser resolves ``./x.js`` against the importer).
+
+    A bare ``assets/x.js`` (Vite's mapDeps) is relative to the site's ``base``: when the importer lives inside
+    the same folder name (``/app/assets/index.js``) the base is everything before it.
+    """
+    importer = urlparse(importer_url)
+    if literal.startswith(("./", "../")) or (literal.startswith("/") and not literal.startswith("//")):
+        return [urljoin(importer_url, literal)]
+    if "://" in literal or literal.startswith("//"):
+        return []  # a library on someone else's CDN: nothing of the target's own code in it
+    candidates = []
+    first = literal.split("/", 1)[0]
+    cut = importer.path.rfind("/" + first + "/")
+    if cut >= 0:
+        candidates.append(urljoin(importer_url, importer.path[:cut + 1] + literal))
+    candidates.append(urljoin(importer_url, literal))
+    if page_url:
+        candidates.append(urljoin(page_url if page_url.endswith("/") else page_url.rsplit("/", 1)[0] + "/", literal))
+    return list(dict.fromkeys(candidates))
+
 
 def scan_expression(text, start):
     """End index of the JS expression that begins at ``start`` (quote and bracket aware)."""
@@ -265,6 +315,10 @@ class RecoverSpilt():
             ids = self.referencedIds()
             if not sum(self.jsCodeCompile(loader, ids) for loader in loaders):
                 break
+        try:
+            self.recoverStaticRefs()
+        except Exception as e:
+            self.log.error("[Err] %s" % e)
         for loader in loaders:
             if not loader.seen:
                 if self.probe:
@@ -282,6 +336,43 @@ class RecoverSpilt():
             except Exception as e:
                 self.log.error("[Err] %s" % e)
         self.log.info(Utils().tellTime() + Utils().getMyWord("{check_js_fini}"))
+
+    # ------------------------------------------------------- static references
+    def recoverStaticRefs(self):
+        """Fetch the chunks that downloaded files name in string literals (Vite / Rollup / esbuild builds).
+
+        Only files the code itself points at are requested - what a browser loads when the user clicks
+        around - so this is part of the passive mode too.  New files are scanned in the next round."""
+        page_url = self.db.getInfo("url")
+        scanned, asked, split_id = set(), 0, None
+        for _ in range(MAX_ROUNDS):
+            groups = []
+            for path in list(self.db.projectFiles()):
+                if path in scanned:
+                    continue
+                scanned.add(path)
+                importer = self.db.getJsUrlFromDB(os.path.basename(path))
+                if not importer:
+                    continue
+                importer = importer.split('§§§')[0]
+                if urlparse(importer).path.endswith("/") or ".js" not in importer.split("?")[0]:
+                    continue  # the html page itself (inline scripts): relative literals mean nothing there
+                try:
+                    with open(path, 'r', encoding='UTF-8', errors="ignore") as f:
+                        refs = static_chunk_refs(f.read())
+                except OSError as e:
+                    self.log.error("[Err] %s" % e)
+                    continue
+                groups.extend(static_ref_urls(importer, ref, page_url) for ref in refs)
+            groups = groups[:max(0, MAX_STATIC_REFS - asked)]
+            if not groups:
+                break
+            if split_id is None:
+                split_id = self.db.addJsSplitTree("static chunk references", "import()")
+            self.log.info(Utils().tellTime() + Utils().getMyWord("{get_codesplit}"))
+            asked += len(groups)
+            DownloadJs([], self.options).downloadAlternatives(groups, self.projectTag, split_id)
+        return asked
 
     # ----------------------------------------------------------- brute force
     def seeds(self):

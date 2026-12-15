@@ -92,6 +92,49 @@ GET_ONLY = {
     "/api/hidden/report": lambda q: (200, {"code": 200, "msg": "hidden report", "data": [1, 2, 3]}),
 }
 
+# --- a Vite / Rollup style build: no webpack loader, chunks are named in plain string literals -----------
+VITE_INDEX = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>vite fixture</title>
+<script type="module" crossorigin src="/vite/assets/index-AAAA1111.js"></script></head>
+<body><div id="app"></div></body></html>
+"""
+
+VITE_ENTRY = r"""const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/page-BBBB2222.js","assets/style-ZZZZ9999.css"])))=>i.map(i=>d[i]);
+const lazyUtil=()=>import("./util-CCCC3333.js");
+const http=axios.create({baseURL:"/"});
+function entryList(e){return http.get("/api/vite/entry",{params:{page:e}})}
+"""
+
+VITE_PAGE = r"""import{http as t}from"./index-AAAA1111.js";
+function pageData(){return t.get("/api/vite/page",{params:{}})}
+"""
+
+VITE_UTIL = r"""const deeper=()=>import("./deep-DDDD4444.js");
+function utilData(){return http.get("/api/vite/util",{params:{}})}
+"""
+
+VITE_DEEP = r"""function deepData(){return http.get("/api/vite/deep",{params:{}})}
+"""
+
+# never referenced by any file: only a brute-force / guessing scanner could find it
+VITE_UNLINKED = r"""function secret(){return http.get("/api/vite/unlinked",{params:{}})}
+"""
+
+STATIC.update({
+    "/vite/assets/index-AAAA1111.js": VITE_ENTRY,
+    "/vite/assets/page-BBBB2222.js": VITE_PAGE,
+    "/vite/assets/util-CCCC3333.js": VITE_UTIL,
+    "/vite/assets/deep-DDDD4444.js": VITE_DEEP,
+    "/vite/assets/hidden-EEEE5555.js": VITE_UNLINKED,
+})
+GET_ONLY.update({
+    "/api/vite/entry": lambda q: (200, {"code": 200, "msg": "entry"}),
+    "/api/vite/page": lambda q: (200, {"code": 200, "msg": "page"}),
+    "/api/vite/util": lambda q: (200, {"code": 200, "msg": "util"}),
+    "/api/vite/deep": lambda q: (200, {"code": 200, "msg": "deep"}),
+    "/api/vite/unlinked": lambda q: (200, {"code": 200, "msg": "unlinked"}),
+})
+
 ITEMS = {
     "1": {"id": 1, "owner": "alice", "note": "a"},
     "2": {"id": 2, "owner": "bob", "note": "b" * 60},
@@ -154,6 +197,8 @@ class Handler(BaseHTTPRequestHandler):
             if origin:  # reflected CORS with credentials
                 extra = {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true"}
             return self._send(200, INDEX_HTML, "text/html; charset=utf-8", extra)
+        if path in ("/vite/", "/vite/index.html"):
+            return self._send(200, VITE_INDEX, "text/html; charset=utf-8")
         if path in STATIC:
             return self._send(200, STATIC[path], "application/javascript")
         if path in GET_ONLY:

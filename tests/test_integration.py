@@ -106,3 +106,22 @@ def test_extensions_run_without_breaking_the_scan(site, run_cli):
     proc, work = run_cli("-u", site, "-l", "en", "-e", "on", "-r", "txt", "-s", "ext_run")
     log = proc.stdout + proc.stderr
     assert proc.returncode == 0 and "[Err]" not in log and "Traceback" not in log, log
+
+
+def test_vite_style_chunks_are_recovered_from_literals_without_guessing(site, fixture_site, tmp_path):
+    """No webpack loader here: import() calls and Vite's mapDeps name the chunks; the unlinked one stays unfetched."""
+    targets = tmp_path / "targets.txt"
+    targets.write_text("%svite/\n" % site, encoding="utf-8")
+    out = tmp_path / "out.json"
+    proc = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "passive_check.py"), "--urls", str(targets),
+                           "--delay", "0", "--workdir", str(tmp_path / "work"), "--out", str(out)],
+                          capture_output=True, text=True, timeout=120, cwd=str(tmp_path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (result,) = json.loads(out.read_text(encoding="utf-8"))
+    assert result["errors"] == []
+    assert result["chunks_ok"] == 3 and result["chunks_failed"] == 0, result      # page, util, and util's deep import
+    requested = [p for _, p in fixture_site.requests]
+    assert "/vite/assets/page-BBBB2222.js" in requested and "/vite/assets/deep-DDDD4444.js" in requested
+    assert not any("hidden-EEEE5555" in p for p in requested)                      # never guessed
+    assert not any(p.endswith(".css") for p in requested)
+    assert result["api_candidates"] >= 4
