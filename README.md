@@ -4,7 +4,7 @@
 
  <p align="center">
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/python-3.10%2B-blueviolet"></a>
-    <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Version-2.0.0-red"></a>
+    <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Version-2.0.1-red"></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/LICENSE-GPL-ff69b4"></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/github/stars/rtcatc/Packer-Fuzzer.svg"></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Packer-Fuzzer-green"></a>
@@ -14,7 +14,7 @@
 
 
  <p align="center">
-    <img src="doc/kiwi/demo-terminal.png" alt="DEMO" width="77%" height="77%">
+    <img src="doc/kiwi/demo-terminal.png" alt="Packer Fuzzer 终端界面" width="82%">
  </p>
 
 
@@ -394,3 +394,11 @@ python3 tools/passive_check.py --history ~/old_commands.txt --allow-script-hosts
   11. 新增`tests/`自动化测试套件（含本地靶站）与被动检查工具`tools/passive_check.py`，支持 Python 3.11 至 3.13;
 
   12. 版本号与版权年份统一由`lib/common/about.py`管理。
+
+- v2.0.1 2026/12/15
+
+  1. 重新制作 README 中的终端界面截图：等宽字体与全角字符按字符网格对齐，加大字号并精简为一屏;
+
+  2. 修复控制台“共发现 N 个安全漏洞”一行在英文、法文、西班牙文下由片段拼接造成的语句错误，改为完整的多语言句子;
+
+  3. 修正英文、法文、西班牙文中“异步 JS 文件提取成功”提示的直译问题。

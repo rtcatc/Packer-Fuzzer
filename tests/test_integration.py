@@ -9,6 +9,7 @@ from collections import Counter
 
 import pytest
 
+from lib.common import about
 from tests.conftest import ROOT
 
 
@@ -100,7 +101,7 @@ def test_hostile_responses_cannot_break_or_inject_into_the_reports(site, run_cli
     assert "{vuln_" not in page and "{api_" not in page      # no placeholder left behind
     assert os.path.getsize(os.path.join(reports, "hostile.txt")) > 0
     assert "© 2027 Packer Fuzzer" in page and "{copyright_year}" not in page
-    assert "Version 2.0.0 (" in page and "Version 1.4" not in page and "{tool_version}" not in page
+    assert "Version %s (" % about.VERSION in page and "Version 1.4" not in page and "{tool_version}" not in page
     from docx import Document
     word = [f for f in os.listdir(reports) if f.endswith(".docx")]
     assert word, os.listdir(reports)

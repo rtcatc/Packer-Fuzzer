@@ -41,6 +41,20 @@ def test_every_language_has_the_same_keys():
         assert set(parser[language]) == reference, language
 
 
+def test_the_vulnerability_summary_line_reads_well_in_every_language():
+    """The console line used to be glued together from five fragments ("Total discovery18security hole: high risk3 ...")."""
+    parser = ConfigParser(interpolation=None)
+    parser.read(paths.resource("doc", "lang.ini"), encoding="utf-8")
+    for language in parser.sections():
+        line = parser[language]["{vuln_summary}"]
+        assert all(field in line for field in ("{total}", "{high}", "{medium}", "{low}")), language
+        text = line.format(total=18, high=3, medium=14, low=1)
+        assert "{" not in text and all(str(n) in text for n in (18, 3, 14, 1)), language
+    assert parser["zh"]["{vuln_summary}"].format(total=18, high=3, medium=14, low=1) == "共发现18个安全漏洞: 高危3个, 中危14个, 低危1个"
+    assert parser["en"]["{vuln_summary}"].format(total=18, high=3, medium=14, low=1) == \
+        "Found 18 security vulnerabilities: 3 high, 14 medium, 1 low"
+
+
 def test_placeholders_used_by_the_code_exist_in_every_language():
     parser = ConfigParser(interpolation=None)
     parser.read(paths.resource("doc", "lang.ini"), encoding="utf-8")

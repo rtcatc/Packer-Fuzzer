@@ -4,7 +4,7 @@
 
  <p align="center">
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/python-3.10%2B-blueviolet"></a>
-    <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Version-2.0.0-red" ></a>
+    <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Version-2.0.1-red" ></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/LICENSE-GPL-ff69b4" ></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/github/stars/rtcatc/Packer-Fuzzer.svg"></a>
     <a href="https://github.com/rtcatc/Packer-Fuzzer"><img alt="Packer-Fuzzer" src="https://img.shields.io/badge/Packer-Fuzzer-green" ></a>
@@ -14,7 +14,7 @@
 
 
  <p align="center">
-    <img src="demo-terminal.en.png" alt="DEMO" width="77%" height="77%">
+    <img src="demo-terminal.en.png" alt="Packer Fuzzer terminal" width="82%">
  </p>
 
 
@@ -396,3 +396,11 @@ When submitting, in order to facilitate our judgment, please attach the correspo
   11. Added the `tests/` automated test suite (with a local test target) and the passive check tool `tools/passive_check.py`; Python 3.11 to 3.13 are supported;
 
   12. The version and the copyright year are managed in one place, `lib/common/about.py`.
+
+- v2.0.1 2026/12/15
+
+  1. Redrew the terminal screenshot of the README: monospaced and full-width characters are aligned on a character grid, the type is larger and the output is condensed to one screen;
+
+  2. Fixed the console line "N security vulnerabilities found", which was glued together from fragments and read wrongly in English, French and Spanish; it is now one complete sentence in every language;
+
+  3. Corrected the word-for-word translation of the "asynchronous JS files recovered" message in English, French and Spanish.

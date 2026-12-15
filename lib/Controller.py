@@ -108,9 +108,6 @@ class Project():
             loadExtensions(projectTag, self.options).runExt()
             log.info("[-] " + Utils().getMyWord("{ext_end}"))
         stats = vuln_stats(projectTag)
-        log.info("[!] " + Utils().getMyWord("{co_discovery}") + str(stats.total) + Utils().getMyWord("{effective_vuln}") +
-                 ": " + Utils().getMyWord("{r_l_h}") + str(stats.high) + Utils().getMyWord("{ge}") +
-                 ", " + Utils().getMyWord("{r_l_m}") + str(stats.medium) + Utils().getMyWord("{ge}") +
-                 ", " + Utils().getMyWord("{r_l_l}") + str(stats.low) + Utils().getMyWord("{ge}"))
+        log.info("[!] " + Utils().getMyWord("{vuln_summary}").format(total=stats.total, high=stats.high, medium=stats.medium, low=stats.low))
         CreateReport(projectTag).create_repoter()
         log.info("[-] " + Utils().getMyWord("{all_end}"))

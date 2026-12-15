@@ -7,7 +7,7 @@ the placeholder ``{copyright_year}`` and the year lives here only.  (The credit 
 report derives from, is somebody else's notice and keeps its own year.)
 """
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 COPYRIGHT_YEAR = "2027"
 TEAM_MEMBERS = "Poc-Sir、KpLi0rn、Liucy、RachesseHS、Lupin-III"
 PROJECT_URL = "https://github.com/rtcatc/Packer-Fuzzer"
