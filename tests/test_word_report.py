@@ -115,8 +115,9 @@ def test_a_real_word_processor_opens_the_report_of_every_language(lang, fixture_
     docx = str(work / "reports" / "lo.docx")
     out = tmp_path / "pdf"
     out.mkdir()
-    done = subprocess.run(["soffice", "--headless", "--convert-to", "pdf", "--outdir", str(out), docx],
-                          capture_output=True, text=True, timeout=240)
+    profile = tmp_path / "lo-profile"                                       # LibreOffice instances share one profile (and fail
+    done = subprocess.run(["soffice", "-env:UserInstallation=" + profile.as_uri(), "--headless",   # when two start at once)
+                           "--convert-to", "pdf", "--outdir", str(out), docx], capture_output=True, text=True, timeout=240)
     pdf = out / "lo.pdf"
     assert pdf.exists() and pdf.stat().st_size > 5000, done.stdout + done.stderr
     if shutil.which("pdftotext"):
