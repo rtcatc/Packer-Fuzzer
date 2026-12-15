@@ -59,8 +59,19 @@ def collapse_binary(text):
     return "\n".join(out)
 
 
-def docx_text(value, limit=MAX_CELL_CHARS, truncated_note=None, max_lines=MAX_CELL_LINES):
+def cell_limits():
+    """``(max characters, max lines)`` from ``[report]`` of config.ini (the built-in numbers when missing)."""
+    from lib.common.readConfig import ReadConfig
+    reader = ReadConfig()
+    return reader.getInt("report", "word_max_cell_chars", MAX_CELL_CHARS), reader.getInt("report", "word_max_cell_lines", MAX_CELL_LINES)
+
+
+def docx_text(value, limit=None, truncated_note=None, max_lines=None):
     """``value`` as text for a table cell: no XML-illegal characters, binary lines collapsed, length bounded."""
+    if limit is None or max_lines is None:
+        configured_chars, configured_lines = cell_limits()
+        limit = configured_chars if limit is None else limit
+        max_lines = configured_lines if max_lines is None else max_lines
     text = xml_safe(collapse_binary("" if value is None else "%s" % (value,)))
     keep = text
     if max_lines:

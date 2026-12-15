@@ -105,3 +105,13 @@ class Utils():
                 src, dst = os.path.join(parent, name), os.path.join(dest_dir, name)
                 if not os.path.isfile(dst) or self.getMD5(src) != self.getMD5(dst):
                     shutil.copy(src, dst)
+
+
+def ask(prompt, default=""):
+    """``input()`` that survives a missing terminal (a pipe, CI, a background job): the default is the answer.
+
+    The questions of the interactive mode ended in an ``EOFError`` traceback when nobody could answer."""
+    try:
+        return input(prompt)
+    except EOFError:
+        return default

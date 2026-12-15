@@ -8,8 +8,9 @@ from urllib.parse import urlparse
 
 from lib.common import jsast, readConfig
 from lib.common.CreatLog import creatLog
-from lib.common.utils import Utils
+from lib.common.utils import Utils, ask
 from lib.common.http import HttpClient, map_parallel
+from lib.common.risky import configured as risky_config, is_destructive
 from lib.Database import DatabaseType, looks_like_page
 
 SEP = "§§§"  # api path §§§ file it came from
@@ -103,6 +104,7 @@ class Apicollect():
         self.probe_bases = True  # False: never send a request (passive checks)
         self.probe_samples = reader.getInt('scan', 'base_probe_samples', 6)
         self.kept_hypotheses = []
+        self.risky = []  # urls that look destructive: recorded, never requested unless --unsafe
         self._seen = set()
         self.completeUrls = []
 
@@ -236,7 +238,7 @@ class Apicollect():
             print(", ".join(candidates))
             self.log.info(Utils().tellTime() + Utils().getMyWord("{api_top5_list}"))
             print(", ".join(api.split(SEP)[0] for api in self.apiPaths[:5]))
-            answer = input("[!] " + Utils().getMyWord("{new_base_dir}")).strip()
+            answer = ask("[!] " + Utils().getMyWord("{new_base_dir}")).strip()
             if answer:  # an empty answer keeps what was found
                 typed = []
                 for base in answer.split(","):  # (a string without comma used to be iterated char by char)
@@ -390,7 +392,14 @@ class Apicollect():
             self.log.info(Utils().tellTime() + message + ("" if message.endswith(("：", " ")) else " ") + "%d / %d" % (len(kept), len(guesses)))
         urls = self.build_urls(base_urls, kept)
         self.completeUrls = [u for u, _ in urls]
-        DatabaseType(self.projectTag).apiRecordManyToDB([(u, os.path.basename(f)) for u, f in urls])
+        db = DatabaseType(self.projectTag)
+        db.apiRecordManyToDB([(u, os.path.basename(f)) for u, f in urls])
+        protect, words = risky_config()
+        risky = [] if (getattr(self.options, "unsafe", False) or not protect) else [u for u in self.completeUrls if is_destructive(u, words)]
+        if risky:
+            db.markSensitive(risky)
+            self.log.info(Utils().tellTime() + Utils().getMyWord("{risky_skipped}") + str(len(risky)))
+        self.risky = risky
         self.log.info(Utils().tellTime() + Utils().getMyWord("{total_api_num}") + str(len(self.completeUrls)))
 
     # ------------------------------------------------------------- main flow
@@ -414,7 +423,7 @@ class Apicollect():
             if self.options.silent is not None:
                 violent = True
             else:
-                answer = input(Utils().tellTime() + Utils().getMyWord("{open_violent_input}"))
+                answer = ask(Utils().tellTime() + Utils().getMyWord("{open_violent_input}"))
                 violent = answer in ("Y", "y")
         if violent:
             for file_path, text in texts.items():

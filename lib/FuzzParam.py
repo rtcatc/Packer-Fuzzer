@@ -440,7 +440,7 @@ class FuzzerParam():
         except Exception as e:
             self.log.error("[Err] %s" % e)
             return
-        apis = db.liveApis()
+        apis = list(db.liveApis()) + list(db.sensitiveApis())  # the destructive-looking ones are parsed, not requested
         with db.db().transaction():
             for api in apis:
                 try:

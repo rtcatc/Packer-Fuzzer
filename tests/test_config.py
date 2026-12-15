@@ -67,3 +67,13 @@ def test_libraries_and_analytics_are_not_downloaded(url):
 ])
 def test_application_bundles_stay_downloadable(url):
     assert not DownloadJs([], None).isBlacklisted(url)
+
+
+def test_every_key_of_the_config_is_read_somewhere():
+    """A key nothing reads is a setting that does nothing: the config and the code must not drift apart."""
+    source = ""
+    for path in glob.glob(paths.resource("lib", "**", "*.py"), recursive=True) + [paths.resource("PackerFuzzer.py")]:
+        source += open(path, encoding="utf-8").read()
+    unread = [(s, k) for s in PARSER.sections() for k in PARSER[s]
+              if not re.search(r"""['"]%s['"]""" % re.escape(k), source, re.I)]
+    assert unread == [], unread

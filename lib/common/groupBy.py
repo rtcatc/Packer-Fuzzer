@@ -4,7 +4,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from lib.common.CreatLog import creatLog
-from lib.common.http import HttpClient
+from lib.common.http import HttpClient, cap_workers
 
 BATCH = 20
 WORKERS = 20
@@ -41,7 +41,7 @@ class GroupBy(object):
             return False
 
     def start(self, early_stop=True):
-        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=cap_workers(WORKERS)) as pool:
             for i in range(0, len(self.urls), BATCH):
                 group = self.urls[i:i + BATCH]
                 hits = [url for url, ok in zip(group, pool.map(self.exists, group)) if ok]

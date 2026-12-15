@@ -1044,7 +1044,7 @@ class CreatHtml():
         connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
-        sql = "select id from api_tree where success = 1 or success = 2"
+        sql = "select id from api_tree where success in (1, 2, 3)"  # 3: destructive-looking, listed and not requested
         cursor.execute(sql)
         ids = cursor.fetchall()
         for id in ids:
@@ -1065,7 +1065,9 @@ class CreatHtml():
                     api_length_info = len(api_info[4])
                 except:
                     api_length_info = 0
-                if api_info[5] == 2:
+                if api_info[5] == 3:
+                    api_type = Utils().getMyWord("{risky_tag}")
+                elif api_info[5] == 2:
                     api_type = Utils().getMyWord("{r_post}")
                 else:
                     api_type = Utils().getMyWord("{r_get}")
@@ -1086,7 +1088,7 @@ class CreatHtml():
         connect = html_connect(os.sep.join(projectDBPath.split('/')))
         cursor = connect.cursor()
         connect.isolation_level = None
-        sql = "select * from api_tree where success = 1 or success = 2"
+        sql = "select * from api_tree where success in (1, 2, 3)"
         cursor.execute(sql)
         api_infos = cursor.fetchall()
         for api_info in api_infos:
@@ -1113,11 +1115,15 @@ class CreatHtml():
             sql = "select path from js_file where id='%s'" % (api_info[6])
             cursor.execute(sql)
             js_path = cursor.fetchone()
-            if api_info[5] == 2:
+            if api_info[5] == 3:
+                api_type = Utils().getMyWord("{risky_tag}")
+            elif api_info[5] == 2:
                 api_type = Utils().getMyWord("{r_post}")
             else:
                 api_type = Utils().getMyWord("{r_get}")
-            if api_info[4] == None:
+            if api_info[5] == 3:
+                api_res = Utils().getMyWord("{risky_note}")
+            elif api_info[4] == None:
                 api_res = ""
             else:
                 api_res = api_info[4]

@@ -18,6 +18,7 @@ import argparse
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -66,6 +67,8 @@ CHUNK_1 = r"""(window.webpackJsonp=window.webpackJsonp||[]).push([[1],{
 "efgh":function(e,t,n){
 var s=n("zzzz");
 function stats(){return s.get("/api/chunk1/stats",{params:{}})}
+function removeItem(){return s.post("/api/item/delete",{id:1,reason:"x"})}
+function clearCache(){return s.get("/api/cache/clear",{params:{scope:"all"}})}
 }}]);
 """
 
@@ -91,6 +94,7 @@ GET_ONLY = {
     "/api/notice/list": lambda q: (200, {"code": 200, "msg": "ok", "data": [
         {"title": "<script>alert(1)</script><img src=x onerror=alert(2)>", "body": "ctl\u0000\u001a\u0008end"}]}),
     "/api/chunk1/stats": lambda q: (200, {"code": 200, "msg": "stats", "data": {"n": 3}}),
+    "/api/cache/clear": lambda q: (200, {"code": 200, "msg": "cache cleared"}),
     "/api/hidden/report": lambda q: (200, {"code": 200, "msg": "hidden report", "data": [1, 2, 3]}),
 }
 
@@ -190,7 +194,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def _tracked(self, handler):
+        server = self.server
+        with server.lock:
+            server.inflight += 1
+            server.max_inflight = max(server.max_inflight, server.inflight)
+        try:
+            return handler()
+        finally:
+            with server.lock:
+                server.inflight -= 1
+
     def do_GET(self):
+        return self._tracked(self._get)
+
+    def _get(self):
         u = urlparse(self.path)
         q = parse_qs(u.query, keep_blank_values=True)
         path = u.path
@@ -204,6 +222,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, VITE_INDEX, "text/html; charset=utf-8")
         if path in STATIC:
             return self._send(200, STATIC[path], "application/javascript")
+        if path == "/slow":
+            time.sleep(float(_first(q, "s", "1")))
+            return self._send(200, {"slept": True})
+        if path.startswith("/api/"):
+            time.sleep(0.03)  # long enough for parallel requests to overlap in --threads tests
         if path == "/api/big/dump":  # 60 KB of text: a Word table cell must not carry all of it
             return self._send(200, "\n".join("row %05d %s" % (i, "x" * 40) for i in range(1100)), "text/plain; charset=utf-8")
         if path == "/api/plain/text":
@@ -229,9 +252,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._not_found()
 
     def do_POST(self):
+        return self._tracked(self._post)
+
+    def _post(self):
         u = urlparse(self.path)
         raw = self._body()
         ctype = self.headers.get("Content-Type", "")
+        if u.path == "/api/item/delete":
+            return self._send(200, {"code": 200, "msg": "deleted"})
         if u.path == "/api/login":
             user = pw = ""
             if "json" in ctype:
@@ -265,12 +293,21 @@ class _Server(ThreadingHTTPServer):
 class FixtureSite(object):
     """Context manager running the fixture on 127.0.0.1:<free port>."""
 
-    def __init__(self, port=0, spa_fallback=False):
+    def __init__(self, port=0, spa_fallback=False, tls=None):
+        """``tls=(certfile, keyfile)`` serves https (the tests use a self-signed certificate)."""
+        self.scheme = "https" if tls else "http"
         self.httpd = _Server(("127.0.0.1", port), Handler)
+        if tls:
+            import ssl
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*tls)
+            self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
         self.httpd.daemon_threads = True
         self.httpd.spa_fallback = spa_fallback
         self.httpd.request_log = []
         self.httpd.header_log = []  # the headers of every request, parallel to request_log
+        self.httpd.lock = threading.Lock()
+        self.httpd.inflight = self.httpd.max_inflight = 0  # most requests being served at the same moment
         self._thread = None
 
     @property
@@ -279,7 +316,7 @@ class FixtureSite(object):
 
     @property
     def url(self):
-        return "http://127.0.0.1:%d/" % self.port
+        return "%s://127.0.0.1:%d/" % (self.scheme, self.port)
 
     @property
     def requests(self):

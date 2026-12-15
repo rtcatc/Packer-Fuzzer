@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 from lib.Database import DatabaseType
 from lib.common import readConfig
 from lib.common.CreatLog import creatLog
-from lib.common.http import HttpClient
+from lib.common.http import HttpClient, cap_workers
 from lib.common.utils import Utils
 
 DOWNLOAD_WORKERS = 8
@@ -101,7 +101,7 @@ class DownloadJs():
             return group[0], None
 
         stored = []
-        with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=cap_workers(DOWNLOAD_WORKERS)) as pool:
             for url, data in pool.map(fetch_group, todo):  # results come back in input order
                 self.log.info(Utils().tellTime() + Utils().getMyWord("{downloading}") + Utils().getFilename(url))
                 if data is None:

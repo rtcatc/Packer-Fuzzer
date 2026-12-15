@@ -26,6 +26,12 @@ def build_parser():
     parse.add_option('--pd', '--postdata', dest='postdata', type=str, help='HTTP Request PostData (When Scanning)')
     parse.add_option('--ah', '--apihost', dest='apihost', type=str, help='ApiHost like: https://pocsir.com:777/')
     parse.add_option('--fe', '--fileext', dest='filenameextension', type=str, help='Api Filename Extension such as: .json')
+    parse.add_option('--th', '--threads', dest='threads', type=int, help='Most requests in flight at the same time (default: 20 per module); lower it for targets that rate limit')
+    parse.add_option('--to', '--timeout', dest='timeout', type=float, help='Timeout of every request in seconds (default: 6, scripts 20)')
+    parse.add_option('--delay', dest='delay', type=float, help='Seconds to wait before every request of every worker (with --threads 1: a request every N seconds)')
+    parse.add_option('--unsafe', dest='unsafe', action='store_true', default=False, help='Also send requests to APIs that look destructive (delete / remove / drop ...); by default they are only listed')
+    parse.add_option('--uf', '--url-file', dest='url_file', type=str, help='A file with one target url per line (scanned one after the other)')
+    parse.add_option('--rf', '--request-file', dest='request_file', type=str, help='A raw HTTP request (Burp "copy to file"): the url, the cookies and the headers are taken from it')
     return parse
 
 
@@ -51,9 +57,45 @@ def normalize(options):
     return options
 
 
+def read_targets(path):
+    """The urls of a ``--url-file``: one per line, blank lines and ``#`` comments skipped, duplicates dropped."""
+    seen, urls = set(), []
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            line = line.strip()
+            if line and not line.startswith("#") and normalize_url(line) not in seen:
+                seen.add(normalize_url(line))
+                urls.append(normalize_url(line.split()[0]))
+    return urls
+
+
 def parse_args(argv=None, require_url=True):
     parse = build_parser()
     (options, args) = parse.parse_args(argv)
+    if options.threads is not None and options.threads < 1:
+        parse.error("--threads must be at least 1")
+    if options.timeout is not None and options.timeout <= 0:
+        parse.error("--timeout must be greater than 0")
+    if options.delay is not None and options.delay < 0:
+        parse.error("--delay must not be negative")
+    options.extra_headers = []
+    if options.request_file:
+        from lib.common.requestfile import RequestFileError, read_request_file
+        try:
+            request = read_request_file(options.request_file)
+        except RequestFileError as e:
+            parse.error("--request-file: %s" % e)
+        options.url = options.url or request["url"]            # what was typed on the command line wins
+        options.cookie = options.cookie or request["cookie"]
+        options.extra_headers = request["headers"]
+    if options.url_file:
+        try:
+            options.targets = read_targets(options.url_file)
+        except OSError as e:
+            parse.error("--url-file: cannot read %s: %s" % (options.url_file, e))
+        if not options.targets:
+            parse.error("--url-file: no url found in %s" % options.url_file)
+        options.url = options.url or options.targets[0]
     if require_url and options.url is None:
         parse.print_help()
         sys.exit(0)

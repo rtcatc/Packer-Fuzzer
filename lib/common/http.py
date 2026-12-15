@@ -10,6 +10,7 @@ sent the very same request twice just to read ``.text`` and ``.status_code``.
 
 import random
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -57,6 +58,28 @@ def parse_head(head):
     return name, value.strip()
 
 
+def user_setting(name):
+    """A pacing value (``threads`` / ``timeout`` / ``delay``): the command line, else ``[scan]`` of config.ini, else ``None``
+    (the module's own default)."""
+    from lib.common.cmdline import peek_options
+    options = peek_options()
+    value = getattr(options, name, None) if options is not None else None
+    if value is None:
+        try:
+            from lib.common.readConfig import ReadConfig
+            value = float(ReadConfig().getOptional("scan", name, 0) or 0)
+        except (TypeError, ValueError):
+            value = 0
+    return value if value else None
+
+
+def cap_workers(requested):
+    """Concurrency of one pool: the module's own number, never more than ``--threads`` (issues #27, #61: targets that
+    rate limit answer nothing to twenty parallel requests)."""
+    limit = user_setting("threads")
+    return max(1, min(requested, int(limit))) if limit else requested
+
+
 class HttpClient(object):
     """Thin wrapper over ``requests`` that applies the user's global options."""
 
@@ -81,6 +104,8 @@ class HttpClient(object):
         cookie = getattr(self.options, "cookie", None)
         if cookie:
             headers['Cookie'] = cookie
+        for name, value in getattr(self.options, "extra_headers", None) or ():  # --request-file
+            headers[name] = value
         if self._extra:
             headers[self._extra[0]] = self._extra[1]
         if extra:
@@ -106,10 +131,13 @@ class HttpClient(object):
     def request(self, method, url, headers=None, timeout=None, **kwargs):
         kwargs.setdefault("proxies", self.proxies)
         kwargs.setdefault("verify", self.verify)
+        delay = user_setting("delay")
+        if delay:
+            time.sleep(float(delay))  # --delay: pause before every request of every worker
         return self.session().request(
             method, url,
             headers=self.headers() if headers is None else headers,
-            timeout=timeout or self.timeout,
+            timeout=user_setting("timeout") or timeout or self.timeout,  # --timeout beats the defaults of the modules
             **kwargs)
 
     def get(self, url, **kwargs):
@@ -134,7 +162,7 @@ def map_parallel(func, items, workers=20, log=None):
     if not items:
         return []
     results = []
-    with ThreadPoolExecutor(max_workers=min(workers, len(items))) as pool:
+    with ThreadPoolExecutor(max_workers=min(cap_workers(workers), len(items))) as pool:
         futures = [pool.submit(func, item) for item in items]
         for item, future in zip(items, futures):
             try:

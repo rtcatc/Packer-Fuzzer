@@ -61,7 +61,7 @@ class Creat_api():
         cursor.execute(sql)
         api_infos = cursor.fetchall()
         for api_info in api_infos:
-            if api_info[5] == 1 or api_info[5] == 2:
+            if api_info[5] in (1, 2, 3):  # 3: destructive-looking, listed but never requested
                 para2 = para1.insert_paragraph_before("")
                 api_path = api_info[1]
                 sql = "select path from js_file where id='%s'" % (api_info[6])
@@ -87,7 +87,9 @@ class Creat_api():
                     run6.font.size = Pt(11)
                     run6.font.bold = True
                     try:
-                        if api_info[4] == None:
+                        if api_info[5] == 3:  # never requested: say so instead of an empty answer
+                            Creat_api(self.projectTag).creat_table(document, Utils().getMyWord("{risky_note}"), para2)
+                        elif api_info[4] == None:
                             api_info1 = "\" \""
                             api_info_unicode = pretty_json(api_info1)
                             Creat_api(self.projectTag).creat_table(document, api_info_unicode, para2)

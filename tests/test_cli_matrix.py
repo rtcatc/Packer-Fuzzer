@@ -41,7 +41,7 @@ def test_baseline_every_real_endpoint_is_found_and_nothing_sits_under_the_invent
     rows = {r[0].replace(site.rstrip("/"), "") for r in project_db(work).execute("select path from api_tree")}
     assert REAL_APIS <= rows, REAL_APIS - rows
     assert not [r for r in rows if r.startswith("/gateway/")], rows
-    assert len(rows) <= len(REAL_APIS) + 4                                  # plus a couple of path-looking strings
+    assert len(rows) <= len(REAL_APIS) + 7                                  # plus path-looking strings and the 2 delete-like ones
 
 
 def test_cookie_and_extra_header_reach_the_server_even_with_a_colon_in_the_value(site, fixture_site, run_cli):

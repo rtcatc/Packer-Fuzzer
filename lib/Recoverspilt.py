@@ -10,6 +10,7 @@ from lib.Database import DatabaseType
 from lib.DownloadJs import DownloadJs
 from lib.common.CreatLog import creatLog
 from lib.common.groupBy import GroupBy
+from lib.common.readConfig import ReadConfig
 from lib.common.jsexpr import JSExprError, chunk_id_values, evaluate, object_keys, tokenize
 from lib.common.utils import Utils
 
@@ -180,7 +181,7 @@ def is_open(variable, expression):
 def probe_names(variable, expression, exclude=()):
     """File names for the ids ``0..PROBE_RANGE-1`` (to be checked against the server)."""
     names = []
-    for chunk_id in range(PROBE_RANGE):
+    for chunk_id in range(ReadConfig().getInt("recover", "probe_range", PROBE_RANGE)):
         try:
             name = evaluate(expression, {variable: chunk_id})
         except JSExprError:
@@ -368,7 +369,7 @@ class RecoverSpilt():
                     self.log.error("[Err] %s" % e)
                     continue
                 groups.extend(static_ref_urls(importer, ref, page_url) for ref in refs)
-            groups = groups[:max(0, MAX_STATIC_REFS - asked)]
+            groups = groups[:max(0, ReadConfig().getInt("recover", "max_static_refs", MAX_STATIC_REFS) - asked)]
             if not groups:
                 break
             if split_id is None:
@@ -400,7 +401,7 @@ class RecoverSpilt():
             seeds = seeds[:1]
         known = {row["path"] for row in self.db.db().query("select path from js_file")}
         for base, suffix in seeds:
-            candidates = [base + str(i) + suffix for i in range(BRUTE_FORCE_RANGE)]
+            candidates = [base + str(i) + suffix for i in range(ReadConfig().getInt("recover", "brute_force_range", BRUTE_FORCE_RANGE))]
             candidates = [u for u in candidates if u not in known]
             self.remoteFileURLs.extend(GroupBy(candidates, self.options).start())
         if self.remoteFileURLs:

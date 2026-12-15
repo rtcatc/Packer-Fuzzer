@@ -23,7 +23,8 @@ from lib.common.CreatLog import creatLog
 from lib.common.readConfig import ReadConfig
 from lib.common.utils import Utils
 
-NO_API = 7777777  # api_id / js_id used by findings that do not belong to one API / JS file
+NO_API = 7777777
+SENSITIVE = 3  # api_tree.success of an API that looks destructive: listed and parsed, never requested (issue #41)  # api_id / js_id used by findings that do not belong to one API / JS file
 
 _connections = {}
 _connections_lock = threading.Lock()
@@ -106,6 +107,13 @@ def host_dir(host):
 
 def main_db_path():
     return paths.work("main.db")
+
+
+def api_name(api_path):
+    """Last non-empty path segment (``/api/login/`` -> ``login``, ``/`` -> ``/``).  A trailing slash used to give an
+    empty name, which no name based check (login / upload) could ever match."""
+    parts = [p for p in api_path.split("?")[0].split("/") if p]
+    return parts[-1] if parts else "/"
 
 
 class DatabaseType():
@@ -254,7 +262,7 @@ class DatabaseType():
         localFileName = js_path.split(os.sep)[-1]
         jsFileID = self.getJsIDFromDB(localFileName)
         self.db().execute("insert into api_tree(path,name,from_js) values (?,?,?)",
-                          (api_path, api_path.split("/")[-1], jsFileID))
+                          (api_path, api_name(api_path), jsFileID))
 
     def apiRecordManyToDB(self, items):
         """items: iterable of (api_path, local_js_filename); skips APIs already stored."""
@@ -267,7 +275,7 @@ class DatabaseType():
                 db.execute(
                     "insert into api_tree(path,name,from_js) select ?,?,? "
                     "where not exists (select 1 from api_tree where path = ?)",
-                    (api_path, api_path.split("/")[-1], ids[local], api_path))
+                    (api_path, api_name(api_path), ids[local], api_path))
 
     # 判断API在数据库内是否已经存在
     def apiHaveOrNot(self, api_path):
@@ -278,7 +286,17 @@ class DatabaseType():
 
     # 获取数据库里面的path
     def apiPathFromDB(self):
-        return [row["path"] for row in self.db().query("select path from api_tree")]
+        """Every path that may be requested (the destructive-looking ones are left out)."""
+        return [row["path"] for row in self.db().query("select path from api_tree where success is null or success <> ?", (SENSITIVE,))]
+
+    def markSensitive(self, paths):
+        """Flag APIs as destructive-looking: they stay in the tree (with their parameters) but are not requested."""
+        with self.db().transaction():
+            for path in paths:
+                self.db().execute("UPDATE api_tree SET success = ? WHERE path = ?", (SENSITIVE, path))
+
+    def sensitiveApis(self):
+        return self.db().query("select * from api_tree where success = ? order by id", (SENSITIVE,))
 
     # 获取success为1的路径
     def sucesssPathFromDB(self):
