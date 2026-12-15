@@ -161,3 +161,14 @@ def test_parser_is_per_thread():
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda _: len(jsast.analyze(code).endpoints), range(8)))
     assert results == [1] * 8
+
+
+def test_base_url_from_the_tree_outranks_regex_guesses(tmp_path):
+    """The ``url: "..."`` regexes also report API paths (``uaa/user/login``) as base dirs; a real ``baseURL`` must win."""
+    f = tmp_path / "app.js"
+    f.write_text('var http=axios.create({baseURL:"/api"});var a={url:"uaa/user/login",x:1},b={url:"uaa/oauth/token",y:2};'
+                 'http.get("/user/list")', encoding="utf-8")
+    collector = Apicollect("t", parse_args(["-u", "http://x.test/"]))
+    collector.astCollect(str(f))
+    collector.getBaseurl(str(f), f.read_text(encoding="utf-8"))
+    assert collector._candidate_base_urls()[0] == "api"

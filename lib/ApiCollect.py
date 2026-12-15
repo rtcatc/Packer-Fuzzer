@@ -65,6 +65,7 @@ def is_plausible_api(path):
 MIN_APIS_BEFORE_VIOLENT = 30  # fewer regex hits than this switches the brute-force extraction on automatically
 SILENT_BASE_LIMIT = 2         # silent mode: keep "/" and the most frequent guess
 ASK_BASE_LIMIT = 7
+AST_BASE_WEIGHT = 100  # a ``baseURL: "..."`` read from the syntax tree outranks what ``url: "..."`` regexes guess
 
 
 def has_scheme(path):
@@ -166,7 +167,7 @@ class Apicollect():
             for base in analysis.base_urls:
                 base = self.normalize_base(base)
                 if base is not None:
-                    self.baseUrlCounts[base] += 1
+                    self.baseUrlCounts[base] += AST_BASE_WEIGHT
         return analysis.ok
 
     def apiCollect(self, filePath, text=None):
