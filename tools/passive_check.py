@@ -172,6 +172,7 @@ def check_site(url, expected_js, proxy, guard, modules):
     result["packer"] = stage("packer", lambda: CheckPacker(tag, url, options, parser.html).checkStart())
     stage("recover", lambda: RecoverSpilt(tag, options, probe=False).recoverStart())
     collector = Apicollect(tag, options)
+    collector.probe_bases = False  # passive: not even a handful of requests to the APIs it discovered
     stage("apicollect", collector.apireCoverStart)
     result["api_candidates"] = len(collector.apiPaths)
     result["api_samples"] = [p.split(SEP)[0] for p in collector.apiPaths[:5]]

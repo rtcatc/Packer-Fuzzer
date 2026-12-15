@@ -9,7 +9,8 @@ from urllib.parse import urlparse
 from lib.common import jsast, readConfig
 from lib.common.CreatLog import creatLog
 from lib.common.utils import Utils
-from lib.Database import DatabaseType
+from lib.common.http import HttpClient, map_parallel
+from lib.Database import DatabaseType, looks_like_page
 
 SEP = "§§§"  # api path §§§ file it came from
 
@@ -65,6 +66,12 @@ def is_plausible_api(path):
 MIN_APIS_BEFORE_VIOLENT = 30  # fewer regex hits than this switches the brute-force extraction on automatically
 SILENT_BASE_LIMIT = 2         # silent mode: keep "/" and the most frequent guess
 ASK_BASE_LIMIT = 7
+# how much a candidate is trusted: a call the syntax tree read (method known) > a ``host + "/a/b"`` string > a regex hit
+# > any path-looking string.  Used to pick the probe samples of the base directory check.
+SOURCE_RANK = {"ast": 3, "url": 2, "regex": 1, "violent": 0}
+PROBE_TIMEOUT = 6
+PROBE_HIT_CODES = {201, 202, 204, 400, 401, 403, 405, 415, 422, 500}  # an answer of a real route (200 is judged by the body)
+PROBE_MAX_PER_SEGMENT = 2  # samples sharing the first path segment: spread the evidence over the application
 AST_BASE_WEIGHT = 100  # a ``baseURL: "..."`` read from the syntax tree outranks what ``url: "..."`` regexes guess
 
 
@@ -91,6 +98,11 @@ class Apicollect():
         self.baseUrlPaths = []  # in order of discovery, "/" always first
         self.baseUrlCounts = Counter()
         self.apiPaths = []      # "path§§§file", in order of discovery, without duplicates
+        self.sources = {}       # path -> best evidence ("ast" / "url" / "regex" / "violent")
+        self.methods = {}       # path -> HTTP method the syntax tree saw
+        self.probe_bases = True  # False: never send a request (passive checks)
+        self.probe_samples = reader.getInt('scan', 'base_probe_samples', 6)
+        self.kept_hypotheses = []
         self._seen = set()
         self.completeUrls = []
 
@@ -99,11 +111,15 @@ class Apicollect():
         """True when ``text`` contains none of the blacklisted fragments."""
         return not any(ext in text for ext in self.apiExts)
 
-    def _add_api(self, api_path, file_path):
+    def _add_api(self, api_path, file_path, source="regex", method=""):
         item = api_path + SEP + file_path
         if item not in self._seen:
             self._seen.add(item)
             self.apiPaths.append(item)
+        if SOURCE_RANK[source] > SOURCE_RANK.get(self.sources.get(api_path), -1):
+            self.sources[api_path] = source
+        if method and api_path not in self.methods:
+            self.methods[api_path] = method
 
     def extract_apis(self, text):
         """API-looking strings of one JS file (regex based, blacklist filtered)."""
@@ -165,7 +181,7 @@ class Apicollect():
             path = endpoint.url.split("?")[0].split("#")[0]
             if "/" not in path or not is_plausible_api(path) or path.lower().endswith(self.static_exts):
                 continue
-            self._add_api(path, filePath)
+            self._add_api(path, filePath, "ast" if endpoint.method else "url", endpoint.method)
         if self.options.baseurl is None:
             for base in analysis.base_urls:
                 base = self.normalize_base(base)
@@ -184,7 +200,7 @@ class Apicollect():
             text = self._read(filePath)
         self.log.info(Utils().tellTime() + Utils().getMyWord("{api_violent_file}") + Utils().getFilename(filePath))
         for api_path in self.extract_violent(text):
-            self._add_api(api_path, filePath)
+            self._add_api(api_path, filePath, "violent")
 
     def getBaseurl(self, filePath, text=None):
         if self.options.baseurl is not None:
@@ -259,11 +275,41 @@ class Apicollect():
             return url
         return scheme + "://" + re.sub(r"/{2,}", "/", rest)
 
-    def build_urls(self, base_urls):
-        """``[(complete url, local js file path)]`` for every base dir / api combination."""
+    # ------------------------------------------------- site root x base directory guesses
+    def hypotheses(self, base_urls):
+        """Every ``(root url, base directory)`` guess, e.g. ``("https://h/", "/")`` or ``("https://h/app/", "api")``."""
+        page_dir, host_url = self._site_roots()
+        roots = [host_url] if page_dir == host_url else [host_url, page_dir]
+        found = []
+        for base in base_urls:
+            for root in roots:
+                if (root, base) not in found:
+                    found.append((root, base))
+        return found
+
+    def applies(self, hypothesis, api_path):
+        """Would a browser build the URL of ``api_path`` from this guess?
+
+        Without a base directory ``axios.get("/api/x")`` asks the *host root* (a leading slash ignores the page's
+        folder) and ``axios.get("api/x")`` asks the *page's folder*; a base directory (``baseURL``) is glued in front
+        of both, and its own root is not known, so every root stays possible there."""
+        root, base = hypothesis
+        page_dir, host_url = self._site_roots()
+        if base != "/" or page_dir == host_url or has_scheme(api_path):
+            return True
+        return (root == host_url) == api_path.startswith("/")
+
+    def url_for(self, hypothesis, api_path):
+        root, base = hypothesis
+        full = join_url(root, api_path) if base == "/" else join_url(join_url(root, base), api_path)
+        fileext = self.options.filenameextension or ""
+        return self._tidy(full[:-1] + fileext if full.endswith("/") else full + fileext)
+
+    def build_urls(self, base_urls, hypotheses=None):
+        """``[(complete url, local js file path)]`` for every API path under every (kept) guess."""
         page_dir, host_url = self._site_roots()
         netloc = urlparse(host_url).netloc
-        fileext = self.options.filenameextension or ""
+        guesses = self.hypotheses(base_urls) if hypotheses is None else hypotheses
         result = {}
         for item in self.apiPaths:
             api_path, file_path = item.split(SEP)
@@ -271,22 +317,90 @@ class Apicollect():
                 parsed = urlparse(api_path if not api_path.startswith("//") else "http:" + api_path)
                 if parsed.netloc != netloc:  # never probe hosts the user did not point us at
                     continue
-                roots = [api_path]
+                fulls = [self._tidy(api_path)]
             else:
-                roots = []
-                for base in base_urls:
-                    for root in (page_dir, host_url):
-                        roots.append(join_url(root, api_path) if base == "/" else join_url(join_url(root, base), api_path))
-            for full in roots:
-                full = self._tidy(full[:-1] + fileext if full.endswith("/") else full + fileext)
+                fulls = [self.url_for(g, api_path) for g in guesses if self.applies(g, api_path)]
+            for full in fulls:
                 result.setdefault(full, file_path)
         return list(result.items())
+
+    # ------------------------------------------------- which guesses are real: a handful of requests
+    def probe_samples_for(self, guesses):
+        """The most trustworthy candidate paths (the syntax tree saw the call, GET first), spread over the app."""
+        pool = [p for p in self.sources if not has_scheme(p)]
+        if not pool:
+            return []
+        best = max(SOURCE_RANK[self.sources[p]] for p in pool)
+        # only the best tier and the one below it: padding with regex / violent guesses (mostly not routes at all)
+        # would cost requests and prove nothing
+        ranked = sorted(
+            (p for p in pool if SOURCE_RANK[self.sources[p]] >= best - 1),
+            key=lambda p: (-SOURCE_RANK[self.sources[p]], 0 if self.methods.get(p, "GET") == "GET" else 1, len(p), p))
+        chosen, per_segment = [], Counter()
+        for path in ranked:
+            first = path.strip("/").split("/")[0]
+            if per_segment[first] >= PROBE_MAX_PER_SEGMENT:
+                continue
+            per_segment[first] += 1
+            chosen.append(path)
+            if len(chosen) >= self.probe_samples:
+                break
+        return chosen
+
+    @staticmethod
+    def is_route_answer(status, text):
+        """A real route answers (even with 401 / 405 / 500); a missing one gives 404, a redirect or the SPA's index page."""
+        if status == 200:
+            return not looks_like_page(text)
+        return status in PROBE_HIT_CODES
+
+    def confirm_hypotheses(self, guesses):
+        """Keep the guesses that answer; fall back to all of them when the answers cannot tell them apart.
+
+        The old code asked every API under every guess (thousands of requests, nearly all of them 404).  A few sure
+        paths per guess are enough to see which ones are real.  No answer at all, or every guess answering alike
+        (a gateway that returns 401 for anything), means no information: nothing is dropped."""
+        # a guess that builds no URL for any candidate (page folder + root-level paths) is not worth a question
+        useful = [g for g in guesses if any(self.applies(g, p) for p in self.sources)] or guesses
+        guesses = useful
+        if not self.probe_bases or self.probe_samples <= 0 or len(guesses) < 2:
+            return guesses
+        samples = self.probe_samples_for(guesses)
+        if not samples:
+            return guesses
+        http = HttpClient(self.options, timeout=PROBE_TIMEOUT)
+        jobs = [(g, p) for g in guesses for p in samples if self.applies(g, p)]
+
+        def probe(job):
+            guess, path = job
+            try:
+                response = http.get(self.url_for(guess, path), headers=http.form_headers(), allow_redirects=False)
+                return self.is_route_answer(response.status_code, response.text)
+            except Exception:  # noqa: BLE001 - a dead probe is simply no evidence
+                return False
+
+        answers = map_parallel(probe, jobs, workers=6, log=self.log)
+        hits, asked = Counter(), Counter()
+        for (guess, _), answered in zip(jobs, answers):
+            asked[guess] += 1
+            hits[guess] += bool(answered)
+        best = max(hits.values(), default=0)
+        if best == 0:
+            return guesses
+        kept = [g for g in guesses if not asked[g] or hits[g] >= max(1, best / 2.0)]  # unprobed guesses stay
+        return kept or guesses
 
     def apiComplete(self):
         candidates = self._candidate_base_urls()
         base_urls = self.baseUrlDevelop(candidates)
         self.baseUrlPaths = base_urls
-        urls = self.build_urls(base_urls)
+        guesses = self.hypotheses(base_urls)
+        kept = self.confirm_hypotheses(guesses)
+        self.kept_hypotheses = kept
+        if len(kept) != len(guesses):
+            message = Utils().getMyWord("{base_converge}")
+            self.log.info(Utils().tellTime() + message + ("" if message.endswith(("：", " ")) else " ") + "%d / %d" % (len(kept), len(guesses)))
+        urls = self.build_urls(base_urls, kept)
         self.completeUrls = [u for u, _ in urls]
         DatabaseType(self.projectTag).apiRecordManyToDB([(u, os.path.basename(f)) for u, f in urls])
         self.log.info(Utils().tellTime() + Utils().getMyWord("{total_api_num}") + str(len(self.completeUrls)))
