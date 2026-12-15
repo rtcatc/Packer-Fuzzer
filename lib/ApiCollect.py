@@ -287,18 +287,6 @@ class Apicollect():
                     found.append((root, base))
         return found
 
-    def applies(self, hypothesis, api_path):
-        """Would a browser build the URL of ``api_path`` from this guess?
-
-        Without a base directory ``axios.get("/api/x")`` asks the *host root* (a leading slash ignores the page's
-        folder) and ``axios.get("api/x")`` asks the *page's folder*; a base directory (``baseURL``) is glued in front
-        of both, and its own root is not known, so every root stays possible there."""
-        root, base = hypothesis
-        page_dir, host_url = self._site_roots()
-        if base != "/" or page_dir == host_url or has_scheme(api_path):
-            return True
-        return (root == host_url) == api_path.startswith("/")
-
     def url_for(self, hypothesis, api_path):
         root, base = hypothesis
         full = join_url(root, api_path) if base == "/" else join_url(join_url(root, base), api_path)
@@ -319,7 +307,7 @@ class Apicollect():
                     continue
                 fulls = [self._tidy(api_path)]
             else:
-                fulls = [self.url_for(g, api_path) for g in guesses if self.applies(g, api_path)]
+                fulls = [self.url_for(g, api_path) for g in guesses]
             for full in fulls:
                 result.setdefault(full, file_path)
         return list(result.items())
@@ -355,21 +343,21 @@ class Apicollect():
         return status in PROBE_HIT_CODES
 
     def confirm_hypotheses(self, guesses):
-        """Keep the guesses that answer; fall back to all of them when the answers cannot tell them apart.
+        """Keep the guesses that answer; keep ALL of them when nothing can tell them apart.
 
         The old code asked every API under every guess (thousands of requests, nearly all of them 404).  A few sure
-        paths per guess are enough to see which ones are real.  No answer at all, or every guess answering alike
-        (a gateway that returns 401 for anything), means no information: nothing is dropped."""
-        # a guess that builds no URL for any candidate (page folder + root-level paths) is not worth a question
-        useful = [g for g in guesses if any(self.applies(g, p) for p in self.sources)] or guesses
-        guesses = useful
+        paths per guess are enough to see which ones are real: both the site root and the page's folder are probed
+        (a single page application mounted below ``/app/`` often has its API there too, and a ``baseURL`` that was
+        not found leaves nothing else to go by).  No answer at all, or every guess answering alike (a gateway that
+        returns 401 for anything), means no information: nothing is dropped.  Without evidence nothing is assumed
+        either - a browser would ask the host root for ``/x``, but the deployment decides, and the probe says."""
         if not self.probe_bases or self.probe_samples <= 0 or len(guesses) < 2:
             return guesses
         samples = self.probe_samples_for(guesses)
         if not samples:
             return guesses
         http = HttpClient(self.options, timeout=PROBE_TIMEOUT)
-        jobs = [(g, p) for g in guesses for p in samples if self.applies(g, p)]
+        jobs = [(g, p) for g in guesses for p in samples]
 
         def probe(job):
             guess, path = job
@@ -387,7 +375,7 @@ class Apicollect():
         best = max(hits.values(), default=0)
         if best == 0:
             return guesses
-        kept = [g for g in guesses if not asked[g] or hits[g] >= max(1, best / 2.0)]  # unprobed guesses stay
+        kept = [g for g in guesses if hits[g] >= max(1, best / 2.0)]
         return kept or guesses
 
     def apiComplete(self):

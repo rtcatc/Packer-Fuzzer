@@ -47,26 +47,18 @@ def serve(monkeypatch, answer):
 
 
 # ----------------------------------------------------------------------------- roots
-def test_leading_slash_means_the_host_root_and_relative_means_the_page_folder():
-    c = collector()
-    hosts = c.hypotheses(["/"])
-    assert hosts == [("http://h.test/", "/"), ("http://h.test/app/", "/")]
-    assert [c.applies(h, "/api/x") for h in hosts] == [True, False]
-    assert [c.applies(h, "api/x") for h in hosts] == [False, True]
-
-
-def test_a_base_directory_keeps_both_roots_and_a_root_level_page_has_just_one():
-    c = collector()
-    assert all(c.applies(h, "/api/x") for h in c.hypotheses(["api"]))
-    assert collector("http://h.test/").hypotheses(["/", "api"]) == [("http://h.test/", "/"), ("http://h.test/", "api")]
-
-
-def test_build_urls_follows_the_browser_for_each_kind_of_path():
+def test_without_evidence_both_roots_stay_for_every_path():
+    """No rule drops the page folder: an app mounted at /app/ may keep its API there although its code says "/api/x"."""
     c = collector()
     add(c, "/api/a", "api/b")
+    assert c.hypotheses(["/"]) == [("http://h.test/", "/"), ("http://h.test/app/", "/")]
     urls = {u for u, _ in c.build_urls(["/"])}
-    assert urls == {"http://h.test/api/a", "http://h.test/app/api/b"}          # was four urls, two of them nonsense
+    assert urls == {"http://h.test/api/a", "http://h.test/app/api/a", "http://h.test/api/b", "http://h.test/app/api/b"}
     assert {u for u, _ in c.build_urls(["/", "gw"])} >= {"http://h.test/gw/api/a", "http://h.test/app/gw/api/a"}
+
+
+def test_a_page_at_the_site_root_has_just_one_root():
+    assert collector("http://h.test/").hypotheses(["/", "api"]) == [("http://h.test/", "/"), ("http://h.test/", "api")]
 
 
 # ----------------------------------------------------------------------------- evidence
@@ -135,17 +127,32 @@ def test_errors_count_as_no_evidence(monkeypatch):
     assert c.confirm_hypotheses(guesses) == guesses
 
 
+def test_an_app_mounted_in_a_folder_keeps_its_api_in_that_folder_when_the_probe_says_so(monkeypatch):
+    """The page is /tc/, the code says "/order/list" and no baseURL was found: the API answers at /tc/order/list."""
+    c = collector("http://h.test/tc/")
+    add(c, "/order/list", "/user/info", "/cart/count")
+    serve(monkeypatch, lambda u: Response(200) if u.startswith("http://h.test/tc/") else Response(404, "nf"))
+    kept = c.confirm_hypotheses(c.hypotheses(["/"]))
+    assert kept == [("http://h.test/tc/", "/")]
+    urls = {u for u, _ in c.build_urls(["/"], kept)}
+    assert urls == {"http://h.test/tc/order/list", "http://h.test/tc/user/info", "http://h.test/tc/cart/count"}
+
+
+def test_the_site_root_wins_when_that_is_where_it_answers(monkeypatch):
+    c = collector("http://h.test/tc/")
+    add(c, "/order/list", "/user/info")
+    serve(monkeypatch, lambda u: Response(200) if u.startswith("http://h.test/order") or u.startswith("http://h.test/user") else Response(404, "nf"))
+    assert c.confirm_hypotheses(c.hypotheses(["/"])) == [("http://h.test/", "/")]
+
+
 def test_passive_mode_and_config_can_switch_probing_off(monkeypatch):
+    """Switched off means no request AND no guesswork: every guess stays, exactly as before the convergence existed."""
     asked = serve(monkeypatch, lambda u: Response(200))
-    c = collector(probe_bases=False)
-    add(c, "/user/list")
-    guesses = c.hypotheses(["/", "api"])
-    useful = [g for g in guesses if c.applies(g, "/user/list")]              # (page folder, "/") builds nothing here
-    assert len(useful) == len(guesses) - 1
-    assert c.confirm_hypotheses(guesses) == useful and asked == []
-    c = collector(probe_samples=0)
-    add(c, "/user/list")
-    assert c.confirm_hypotheses(guesses) == useful and asked == []
+    guesses = collector().hypotheses(["/", "api"])
+    for kwargs in ({"probe_bases": False}, {"probe_samples": 0}):
+        c = collector(**kwargs)
+        add(c, "/user/list")
+        assert c.confirm_hypotheses(guesses) == guesses and asked == []
     c = collector()
     add(c, "/user/list")
     assert c.confirm_hypotheses([("http://h.test/", "/")]) == [("http://h.test/", "/")] and asked == []  # one guess: no question
