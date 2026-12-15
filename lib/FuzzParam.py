@@ -34,6 +34,8 @@ from lib.Database import DatabaseType
 MAX_HITS = 12       # JS locations examined per API
 MAX_VIOLENT = 8     # words taken over by the last-resort extraction
 MAX_CALL_SITES = 3  # wrapper call sites examined per API
+MAX_SITE_CANDIDATES = 60  # ``name({`` positions remembered per name (the first MAX_CALL_SITES that parse are used)
+CALL_OPEN_RE = re.compile(r'(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(\s*\{')
 
 STRING_RE = re.compile(r'"([^"\\\n]{2,300})"|\'([^\'\\\n]{2,300})\'|`([^`\\]{2,300})`')
 IDENT_RE = re.compile(r'^[A-Za-z_$][\w$]*$')
@@ -202,6 +204,7 @@ class FuzzerParam():
         self.texts = []
         self.index = defaultdict(list)  # "last/two segments" -> [(file no, start, end, literal)]
         self.endpoints = defaultdict(list)  # "last/two segments" -> [jsast.Endpoint] seen by the syntax tree
+        self._sites = None  # function name -> [(text number, position of "{")] of its ``name({`` calls, built once
         self.fileext = ""
 
     # --------------------------------------------------------------- defaults
@@ -223,6 +226,7 @@ class FuzzerParam():
         """Index the path-looking string literals of one JS file."""
         number = len(self.texts)
         self.texts.append(text)
+        self._sites = None
         for m in STRING_RE.finditer(text):
             literal = m.group(1) or m.group(2) or m.group(3)
             if "/" not in literal:
@@ -358,17 +362,29 @@ class FuzzerParam():
                 break
         if not name or name in ("function", "return"):
             return []
-        call = re.compile(r'(?<![\w$.])' + re.escape(name) + r'\s*\(\s*\{')
         pairs, sites = [], 0
-        for other in self.texts:
-            for m in call.finditer(other):
-                found = object_at(other, m.end() - 1)
-                if found:
-                    pairs.extend(found)
-                    sites += 1
-                    if sites >= MAX_CALL_SITES:
-                        return pairs
+        for number, brace in self.call_sites(name):
+            found = object_at(self.texts[number], brace)
+            if found:
+                pairs.extend(found)
+                sites += 1
+                if sites >= MAX_CALL_SITES:
+                    break
         return pairs
+
+    def call_sites(self, name):
+        """``[(text number, position of "{")]`` of the calls ``name({...})``.
+
+        One pass over all files builds the index: the per-API search compiled a new expression for every API and
+        scanned every file again (982 APIs x 3 MB = 6 minutes on one real site)."""
+        if self._sites is None:
+            self._sites = defaultdict(list)
+            for number, text in enumerate(self.texts):
+                for m in CALL_OPEN_RE.finditer(text):
+                    bucket = self._sites[m.group(1)]
+                    if len(bucket) < MAX_SITE_CANDIDATES:
+                        bucket.append((number, m.end() - 1))
+        return self._sites.get(name, ())
 
     def violent_method(self, text):
         """Last resort: quoted object keys (``"id":``) inside the call -> ``[names, values]``.
