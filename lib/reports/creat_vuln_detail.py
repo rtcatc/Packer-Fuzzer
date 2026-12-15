@@ -11,6 +11,7 @@ from docx.shared import RGBColor
 from urllib.parse import urlparse
 from lib.common.utils import Utils
 from lib.reports.dbconn import docx_connect, xml_safe
+from lib.reports.wordtools import docx_text, keep_rows_together, pretty_json
 from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
 from docx.text.paragraph import Paragraph
@@ -70,7 +71,8 @@ class Creat_vuln_detail(): # 表格首行背景色设置
         colorStr = 'F5F5F5'
         row = col = 1
         table = document.add_table(row, col)
-        table.rows[0].cells[0].text = xml_safe(vuln_info)
+        table.rows[0].cells[0].text = docx_text(vuln_info, truncated_note=Utils().getMyWord("{text_truncated}"))
+        keep_rows_together(table)
         Creat_vuln_detail(self.projectTag).tabBgColor(table, col, colorStr)
         Creat_vuln_detail(self.projectTag).move_table_after(table, para2)
 
@@ -86,276 +88,317 @@ class Creat_vuln_detail(): # 表格首行背景色设置
         k = len(vuln_infos)
         try:
             for vuln_info in vuln_infos:
-                if vuln_info[3] == "unAuth" and vuln_info[4] == 1:
-                    sql = "select * from api_tree where id='%s'" % (vuln_info[1])
-                    cursor.execute(sql)
-                    api_infos = cursor.fetchall()
-                    for api_info in api_infos:
-                        para2 = para1.insert_paragraph_before("")
-                        UserLogin = api_info[2]
-                        api_path = api_info[1]
-                        run = para2.add_run("2."+ str(self.creat_num) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_unauth}") + "\n")
-                        run.font.name = "Arial"
-                        run.font.size = Pt(16)
-                        run.font.bold = True
-                        sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                try:  # one odd finding must not cost the following ones their description
+                    if vuln_info[3] == "unAuth" and vuln_info[4] == 1:
+                        sql = "select * from api_tree where id='%s'" % (vuln_info[1])
                         cursor.execute(sql)
-                        js_paths = cursor.fetchall()
-                        for js_path in js_paths:
-                            run2 = para2.add_run(Utils().getMyWord("{r_api_addr}"))
+                        api_infos = cursor.fetchall()
+                        for api_info in api_infos:
+                            para2 = para1.insert_paragraph_before("")
+                            UserLogin = api_info[2]
+                            api_path = api_info[1]
+                            run = para2.add_run("2."+ str(self.creat_num) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_unauth}") + "\n")
+                            run.font.name = "Arial"
+                            run.font.size = Pt(16)
+                            run.font.bold = True
+                            sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                            cursor.execute(sql)
+                            js_paths = cursor.fetchall()
+                            for js_path in js_paths:
+                                run2 = para2.add_run(Utils().getMyWord("{r_api_addr}"))
+                                run2.font.name = "Arial"
+                                run2.font.size = Pt(10)
+                                run2.font.bold = True
+                                run3 = para2.add_run(api_path)
+                                run3.font.name = "Arial"
+                                run3.font.size = Pt(10)
+                                run4 = para2.add_run("\n" + Utils().getMyWord("{r_api_js}"))
+                                run4.font.name = "Arial"
+                                run4.font.size = Pt(10)
+                                run4.font.bold = True
+                                run5 = para2.add_run(js_path[0])
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5.font.bold = True
+                                self.creat_num = self.creat_num + 1
+                                vuln_info_js_unicode = pretty_json(vuln_info[6])
+                                Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info_js_unicode, para2)
+                    elif vuln_info[3] == "unAuth" and vuln_info[4] == 2:
+                        sql = "select * from api_tree where id='%s'" % (vuln_info[1])
+                        cursor.execute(sql)
+                        api_infos = cursor.fetchall()
+                        for api_info in api_infos:
+                            para2 = para1.insert_paragraph_before("")
+                            UserLogin = api_info[2]
+                            api_path = api_info[1]
+                            run = para2.add_run("2." + str(self.creat_num) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_unauth_maybe}") + "\n")
+                            run.font.name = "Arial"
+                            run.font.size = Pt(16)
+                            run.font.bold = True
+                            sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                            cursor.execute(sql)
+                            js_paths = cursor.fetchall()
+                            for js_path in js_paths:
+                                run2 = para2.add_run(Utils().getMyWord("{r_api_addr}"))
+                                run2.font.name = "Arial"
+                                run2.font.size = Pt(10)
+                                run2.font.bold = True
+                                run3 = para2.add_run(api_path)
+                                run3.font.name = "Arial"
+                                run3.font.size = Pt(10)
+                                run4 = para2.add_run("\n" + Utils().getMyWord("{r_api_js}"))
+                                run4.font.name = "Arial"
+                                run4.font.size = Pt(10)
+                                run4.font.bold = True
+                                run5 = para2.add_run(js_path[0])
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5.font.bold = True
+                                self.creat_num = self.creat_num + 1
+                                vuln_info_js_unicode = pretty_json(vuln_info[6])
+                                Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info_js_unicode, para2)
+                    elif vuln_info[3] == "INFO":
+                        sql = "select * from js_file where id='%s'" % (vuln_info[2])
+                        cursor.execute(sql)
+                        js_infos = cursor.fetchall()
+                        for js_info in js_infos:
+                            js_name = js_info[1]
+                            js_path = js_info[2]
+                            para2 = para1.insert_paragraph_before("")
+                            run = para2.add_run("2." + str(self.creat_num) + " " + str(js_name) + Utils().getMyWord("{r_vuln_info}") + "\n")
+                            run.font.name = "Arial"
+                            run.font.size = Pt(16)
+                            run.font.bold = True
+                            run2 = para2.add_run(Utils().getMyWord("{r_js_path}"))
                             run2.font.name = "Arial"
                             run2.font.size = Pt(10)
                             run2.font.bold = True
-                            run3 = para2.add_run(api_path)
+                            run3 = para2.add_run(js_path)
                             run3.font.name = "Arial"
                             run3.font.size = Pt(10)
-                            run4 = para2.add_run("\n" + Utils().getMyWord("{r_api_js}"))
+                            run4 = para2.add_run("\n" + Utils().getMyWord("{r_js_des}"))
                             run4.font.name = "Arial"
                             run4.font.size = Pt(10)
                             run4.font.bold = True
-                            run5 = para2.add_run(js_path[0])
+                            run5 = para2.add_run(vuln_info[8])
                             run5.font.name = "Arial"
                             run5.font.size = Pt(10)
-                            run5 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
-                            run5.font.name = "Arial"
-                            run5.font.size = Pt(10)
-                            run5.font.bold = True
+                            run6 = para2.add_run("\n" + Utils().getMyWord("{r_js_detial}"))
+                            run6.font.name = "Arial"
+                            run6.font.size = Pt(10)
+                            run6.font.bold = True
                             self.creat_num = self.creat_num + 1
-                            vuln_info_js_unicode = json.dumps(json.loads(vuln_info[6]), sort_keys=True, indent=4,ensure_ascii=False)
-                            Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info_js_unicode, para2)
-                elif vuln_info[3] == "unAuth" and vuln_info[4] == 2:
-                    sql = "select * from api_tree where id='%s'" % (vuln_info[1])
-                    cursor.execute(sql)
-                    api_infos = cursor.fetchall()
-                    for api_info in api_infos:
-                        para2 = para1.insert_paragraph_before("")
-                        UserLogin = api_info[2]
-                        api_path = api_info[1]
-                        run = para2.add_run("2." + str(self.creat_num) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_unauth_maybe}") + "\n")
-                        run.font.name = "Arial"
-                        run.font.size = Pt(16)
-                        run.font.bold = True
-                        sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                            Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[7], para2)
+                    elif vuln_info[3] == "CORS":
+                        sql = "select vaule from info where name='%s'" % ("host")
                         cursor.execute(sql)
-                        js_paths = cursor.fetchall()
-                        for js_path in js_paths:
-                            run2 = para2.add_run(Utils().getMyWord("{r_api_addr}"))
-                            run2.font.name = "Arial"
-                            run2.font.size = Pt(10)
-                            run2.font.bold = True
-                            run3 = para2.add_run(api_path)
-                            run3.font.name = "Arial"
-                            run3.font.size = Pt(10)
-                            run4 = para2.add_run("\n" + Utils().getMyWord("{r_api_js}"))
-                            run4.font.name = "Arial"
-                            run4.font.size = Pt(10)
-                            run4.font.bold = True
-                            run5 = para2.add_run(js_path[0])
-                            run5.font.name = "Arial"
-                            run5.font.size = Pt(10)
-                            run5 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
-                            run5.font.name = "Arial"
-                            run5.font.size = Pt(10)
-                            run5.font.bold = True
-                            self.creat_num = self.creat_num + 1
-                            vuln_info_js_unicode = json.dumps(json.loads(vuln_info[6]), sort_keys=True, indent=4, ensure_ascii=False)
-                            Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info_js_unicode, para2)
-                elif vuln_info[3] == "INFO":
-                    sql = "select * from js_file where id='%s'" % (vuln_info[2])
-                    cursor.execute(sql)
-                    js_infos = cursor.fetchall()
-                    for js_info in js_infos:
-                        js_name = js_info[1]
-                        js_path = js_info[2]
-                        para2 = para1.insert_paragraph_before("")
-                        run = para2.add_run("2." + str(self.creat_num) + " " + str(js_name) + Utils().getMyWord("{r_vuln_info}") + "\n")
-                        run.font.name = "Arial"
-                        run.font.size = Pt(16)
-                        run.font.bold = True
-                        run2 = para2.add_run(Utils().getMyWord("{r_js_path}"))
-                        run2.font.name = "Arial"
-                        run2.font.size = Pt(10)
-                        run2.font.bold = True
-                        run3 = para2.add_run(js_path)
-                        run3.font.name = "Arial"
-                        run3.font.size = Pt(10)
-                        run4 = para2.add_run("\n" + Utils().getMyWord("{r_js_des}"))
-                        run4.font.name = "Arial"
-                        run4.font.size = Pt(10)
-                        run4.font.bold = True
-                        run5 = para2.add_run(vuln_info[8])
+                        infos = cursor.fetchall()
+                        for info in infos:
+                            api_path = info[0]
+                        para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
+                        para3 = para2.insert_paragraph_before("")
+                        run5 = para3.add_run("2." + str(self.creat_num) + " " + str(api_path) + Utils().getMyWord("{r_vuln_CORS}") + "\n")
                         run5.font.name = "Arial"
-                        run5.font.size = Pt(10)
-                        run6 = para2.add_run("\n" + Utils().getMyWord("{r_js_detial}"))
+                        run5.font.size = Pt(16)
+                        run5.font.bold = True
+                        run6 = para3.add_run(label("{vuln_path}"))
                         run6.font.name = "Arial"
                         run6.font.size = Pt(10)
                         run6.font.bold = True
-                        self.creat_num = self.creat_num + 1
+                        run7 = para3.add_run(api_path)
+                        run7.font.name = "Arial"
+                        run7.font.size = Pt(10)
+                        run8 = para3.add_run("\n" + Utils().getMyWord("{response_head}"))
+                        run8.font.name = "Arial"
+                        run8.font.size = Pt(10)
+                        run8.font.bold = True
                         Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[7], para2)
-                elif vuln_info[3] == "CORS":
-                    sql = "select vaule from info where name='%s'" % ("host")
-                    cursor.execute(sql)
-                    infos = cursor.fetchall()
-                    for info in infos:
-                        api_path = info[0]
-                    para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
-                    para3 = para2.insert_paragraph_before("")
-                    run5 = para3.add_run("2." + str(self.creat_num) + " " + str(api_path) + Utils().getMyWord("{r_vuln_CORS}") + "\n")
-                    run5.font.name = "Arial"
-                    run5.font.size = Pt(16)
-                    run5.font.bold = True
-                    run6 = para3.add_run(label("{vuln_path}"))
-                    run6.font.name = "Arial"
-                    run6.font.size = Pt(10)
-                    run6.font.bold = True
-                    run7 = para3.add_run(api_path)
-                    run7.font.name = "Arial"
-                    run7.font.size = Pt(10)
-                    run8 = para3.add_run("\n" + Utils().getMyWord("{response_head}"))
-                    run8.font.name = "Arial"
-                    run8.font.size = Pt(10)
-                    run8.font.bold = True
-                    Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[7], para2)
-                    run9 = para2.add_run("\n" + Utils().getMyWord("{request_head}"))
-                    run9.font.name = "Arial"
-                    run9.font.size = Pt(10)
-                    run9.font.bold = True
-                    Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[5], para3)
+                        run9 = para2.add_run("\n" + Utils().getMyWord("{request_head}"))
+                        run9.font.name = "Arial"
+                        run9.font.size = Pt(10)
+                        run9.font.bold = True
+                        Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[5], para3)
+                except Exception as e:
+                    self.log.error("[Err] finding %s: %s" % (vuln_info[0], e))
             for vuln_info in vuln_infos:
-                if vuln_info[3] == "passWord":
-                    sql = "select * from api_tree where id='%s'" % (vuln_info[1])
-                    cursor.execute(sql)
-                    api_infos = cursor.fetchall()
-                    for api_info in api_infos:
-                        para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
-                        para3 = para2.insert_paragraph_before("")
-                        UserLogin = api_info[2]
-                        api_path = api_info[1]
-                        run = para3.add_run("2." + str(k - self.creat_num1 + 1) + " " + str(UserLogin) + Utils().getMyWord(
-                            "{r_vuln_passWord}") + "\n")
-                        run.font.name = "Arial"
-                        run.font.size = Pt(16)
-                        run.font.bold = True
-                        sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                try:  # one odd finding must not cost the following ones their description
+                    if vuln_info[3] == "passWord":
+                        sql = "select * from api_tree where id='%s'" % (vuln_info[1])
                         cursor.execute(sql)
-                        js_paths = cursor.fetchall()
-                        for js_path in js_paths:
-                            run2 = para3.add_run(Utils().getMyWord("{r_api_addr}"))
-                            run2.font.name = "Arial"
-                            run2.font.size = Pt(10)
-                            run2.font.bold = True
-                            run3 = para3.add_run(api_path)
-                            run3.font.name = "Arial"
-                            run3.font.size = Pt(10)
-                            run4 = para3.add_run("\n" + Utils().getMyWord("{r_api_js}"))
-                            run4.font.name = "Arial"
-                            run4.font.size = Pt(10)
-                            run4.font.bold = True
-                            run5 = para3.add_run(js_path[0])
-                            run5.font.name = "Arial"
-                            run5.font.size = Pt(10)
-                            run5 = para3.add_run("\n" + Utils().getMyWord("{r_api_res}"))
-                            run5.font.name = "Arial"
-                            run5.font.size = Pt(10)
-                            run5.font.bold = True
-                            self.creat_num1 = self.creat_num1 + 1
-                            vuln_info_js_unicode = json.dumps(json.loads(vuln_info[6]), sort_keys=True, indent=4,
-                                                              ensure_ascii=False)
-                            Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info_js_unicode, para2)
-                            run6 = para2.add_run(Utils().getMyWord("{request_info}"))
-                            run6.font.name = "Arial"
-                            run6.font.size = Pt(10)
-                            run6.font.bold = True
-                            vuln_info_js_unicode = json.dumps(json.loads(vuln_info[5]), sort_keys=True, indent=4,
-                                                              ensure_ascii=False)
-                            Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info_js_unicode, para3)
+                        api_infos = cursor.fetchall()
+                        for api_info in api_infos:
+                            para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
+                            para3 = para2.insert_paragraph_before("")
+                            UserLogin = api_info[2]
+                            api_path = api_info[1]
+                            run = para3.add_run("2." + str(k - self.creat_num1 + 1) + " " + str(UserLogin) + Utils().getMyWord(
+                                "{r_vuln_passWord}") + "\n")
+                            run.font.name = "Arial"
+                            run.font.size = Pt(16)
+                            run.font.bold = True
+                            sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                            cursor.execute(sql)
+                            js_paths = cursor.fetchall()
+                            for js_path in js_paths:
+                                run2 = para3.add_run(Utils().getMyWord("{r_api_addr}"))
+                                run2.font.name = "Arial"
+                                run2.font.size = Pt(10)
+                                run2.font.bold = True
+                                run3 = para3.add_run(api_path)
+                                run3.font.name = "Arial"
+                                run3.font.size = Pt(10)
+                                run4 = para3.add_run("\n" + Utils().getMyWord("{r_api_js}"))
+                                run4.font.name = "Arial"
+                                run4.font.size = Pt(10)
+                                run4.font.bold = True
+                                run5 = para3.add_run(js_path[0])
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5 = para3.add_run("\n" + Utils().getMyWord("{r_api_res}"))
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5.font.bold = True
+                                self.creat_num1 = self.creat_num1 + 1
+                                vuln_info_js_unicode = pretty_json(vuln_info[6])
+                                Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info_js_unicode, para2)
+                                run6 = para2.add_run(Utils().getMyWord("{request_info}"))
+                                run6.font.name = "Arial"
+                                run6.font.size = Pt(10)
+                                run6.font.bold = True
+                                vuln_info_js_unicode = pretty_json(vuln_info[5])
+                                Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info_js_unicode, para3)
 
-                    # sql = "select vaule from info where name='%s'" % ("url")
-                    # cursor.execute(sql)
-                    # infos = cursor.fetchall()
-                    # for info in infos:
-                    #     para2 = para1.insert_paragraph_before("")
-                    #     api_path = info[0]
-                    #     run = para2.add_run("2." + str(self.creat_num1) + " " + str(api_path) + Utils().getMyWord("{r_vuln_CORS}") + "\n")
-                    #     run.font.name = "Arial"
-                    #     run.font.size = Pt(16)
-                    #     run.font.bold = True
-                    #     run2 = para2.add_run("网址:")
-                    #     run2.font.name = "Arial"
-                    #     run2.font.size = Pt(10)
-                    #     run2.font.bold = True
-                    #     run3 = para2.add_run(api_path)
-                    #     run3.font.name = "Arial"
-                    #     run3.font.size = Pt(10)
-                    #     run4 = para2.add_run("\n" + "请求头:")
-                    #     run4.font.name = "Arial"
-                    #     run4.font.size = Pt(10)
-                    #     run4.font.bold = True
-                    #     self.creat_num1 = self.creat_num1 + 1
-                    #     Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[5], para2)
-                    #     para4 = para2.insert_paragraph_before("")
-                    #     run5 = para4.add_run("\n" + "响应头:")
-                    #     run5.font.name = "Arial"
-                    #     run5.font.size = Pt(10)
-                    #     run5.font.bold = True
-                    #     Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[7], para4)
-                elif vuln_info[3] == "BAC":
-                    sql = "select * from api_tree where id='%s'" % (vuln_info[1])
-                    cursor.execute(sql)
-                    api_infos = cursor.fetchall()
-                    for api_info in api_infos:
-                        para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
-                        para3 = para2.insert_paragraph_before("")
-                        UserLogin = api_info[2]
-                        api_path = api_info[1]
-                        run = para3.add_run("2." + str(k - self.creat_num1 + 1) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_bac}") + "\n")
-                        run.font.name = "Arial"
-                        run.font.size = Pt(16)
-                        run.font.bold = True
-                        sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                        # sql = "select vaule from info where name='%s'" % ("url")
+                        # cursor.execute(sql)
+                        # infos = cursor.fetchall()
+                        # for info in infos:
+                        #     para2 = para1.insert_paragraph_before("")
+                        #     api_path = info[0]
+                        #     run = para2.add_run("2." + str(self.creat_num1) + " " + str(api_path) + Utils().getMyWord("{r_vuln_CORS}") + "\n")
+                        #     run.font.name = "Arial"
+                        #     run.font.size = Pt(16)
+                        #     run.font.bold = True
+                        #     run2 = para2.add_run("网址:")
+                        #     run2.font.name = "Arial"
+                        #     run2.font.size = Pt(10)
+                        #     run2.font.bold = True
+                        #     run3 = para2.add_run(api_path)
+                        #     run3.font.name = "Arial"
+                        #     run3.font.size = Pt(10)
+                        #     run4 = para2.add_run("\n" + "请求头:")
+                        #     run4.font.name = "Arial"
+                        #     run4.font.size = Pt(10)
+                        #     run4.font.bold = True
+                        #     self.creat_num1 = self.creat_num1 + 1
+                        #     Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[5], para2)
+                        #     para4 = para2.insert_paragraph_before("")
+                        #     run5 = para4.add_run("\n" + "响应头:")
+                        #     run5.font.name = "Arial"
+                        #     run5.font.size = Pt(10)
+                        #     run5.font.bold = True
+                        #     Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[7], para4)
+                    elif vuln_info[3] == "BAC":
+                        sql = "select * from api_tree where id='%s'" % (vuln_info[1])
                         cursor.execute(sql)
-                        js_paths = cursor.fetchall()
-                        for js_path in js_paths:
-                            run2 = para3.add_run(Utils().getMyWord("{r_api_addr}"))
-                            run2.font.name = "Arial"
-                            run2.font.size = Pt(10)
-                            run2.font.bold = True
-                            run3 = para3.add_run(api_path)
-                            run3.font.name = "Arial"
-                            run3.font.size = Pt(10)
-                            run4 = para3.add_run("\n" + Utils().getMyWord("{r_api_js}"))
-                            run4.font.name = "Arial"
-                            run4.font.size = Pt(10)
-                            run4.font.bold = True
-                            run5 = para3.add_run(js_path[0])
-                            run5.font.name = "Arial"
-                            run5.font.size = Pt(10)
-                            run5 = para3.add_run("\n" + Utils().getMyWord("{request_info}"))
-                            run5.font.name = "Arial"
-                            run5.font.size = Pt(10)
-                            run5.font.bold = True
-                            self.creat_num1 = self.creat_num1 + 1
-                            info1 = (label("{request_info}", 1) + vuln_info[5].split("§§§")[0] + "\n\n" +
-                                     label("{request_info}", 2) + vuln_info[5].split("§§§")[1])
-                            info2 = (label("{respons_info}", 1) + vuln_info[6].split("§§§")[0] + "\n\n" +
-                                     label("{respons_info}", 2) + vuln_info[6].split("§§§")[1])
-                            Creat_vuln_detail(self.projectTag).creat_table(document, info2 ,para2)
-                            run6 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
-                            run6.font.name = "Arial"
-                            run6.font.size = Pt(10)
-                            run6.font.bold = True
-                            Creat_vuln_detail(self.projectTag).creat_table(document, info1, para3)
-                elif vuln_info[3] == "upLoad":
-                    sql = "select * from api_tree where id='%s'" % (vuln_info[1])
-                    cursor.execute(sql)
-                    api_infos = cursor.fetchall()
-                    for api_info in api_infos:
+                        api_infos = cursor.fetchall()
+                        for api_info in api_infos:
+                            para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
+                            para3 = para2.insert_paragraph_before("")
+                            UserLogin = api_info[2]
+                            api_path = api_info[1]
+                            run = para3.add_run("2." + str(k - self.creat_num1 + 1) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_bac}") + "\n")
+                            run.font.name = "Arial"
+                            run.font.size = Pt(16)
+                            run.font.bold = True
+                            sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                            cursor.execute(sql)
+                            js_paths = cursor.fetchall()
+                            for js_path in js_paths:
+                                run2 = para3.add_run(Utils().getMyWord("{r_api_addr}"))
+                                run2.font.name = "Arial"
+                                run2.font.size = Pt(10)
+                                run2.font.bold = True
+                                run3 = para3.add_run(api_path)
+                                run3.font.name = "Arial"
+                                run3.font.size = Pt(10)
+                                run4 = para3.add_run("\n" + Utils().getMyWord("{r_api_js}"))
+                                run4.font.name = "Arial"
+                                run4.font.size = Pt(10)
+                                run4.font.bold = True
+                                run5 = para3.add_run(js_path[0])
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5 = para3.add_run("\n" + Utils().getMyWord("{request_info}"))
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5.font.bold = True
+                                self.creat_num1 = self.creat_num1 + 1
+                                info1 = (label("{request_info}", 1) + vuln_info[5].split("§§§")[0] + "\n\n" +
+                                         label("{request_info}", 2) + vuln_info[5].split("§§§")[1])
+                                info2 = (label("{respons_info}", 1) + vuln_info[6].split("§§§")[0] + "\n\n" +
+                                         label("{respons_info}", 2) + vuln_info[6].split("§§§")[1])
+                                Creat_vuln_detail(self.projectTag).creat_table(document, info2 ,para2)
+                                run6 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
+                                run6.font.name = "Arial"
+                                run6.font.size = Pt(10)
+                                run6.font.bold = True
+                                Creat_vuln_detail(self.projectTag).creat_table(document, info1, para3)
+                    elif vuln_info[3] == "upLoad":
+                        sql = "select * from api_tree where id='%s'" % (vuln_info[1])
+                        cursor.execute(sql)
+                        api_infos = cursor.fetchall()
+                        for api_info in api_infos:
+                            para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
+                            para3 = para2.insert_paragraph_before("")
+                            UserLogin = api_info[2]
+                            api_path = api_info[1]
+                            run = para3.add_run(
+                                "2." + str(k - self.creat_num1 + 1) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_upload}") + "\n")
+                            run.font.name = "Arial"
+                            run.font.size = Pt(16)
+                            run.font.bold = True
+                            sql = "select path from js_file where id='%s'" % (vuln_info[2])
+                            cursor.execute(sql)
+                            js_paths = cursor.fetchall()
+                            for js_path in js_paths:
+                                run2 = para3.add_run(Utils().getMyWord("{r_api_addr}"))
+                                run2.font.name = "Arial"
+                                run2.font.size = Pt(10)
+                                run2.font.bold = True
+                                run3 = para3.add_run(api_path)
+                                run3.font.name = "Arial"
+                                run3.font.size = Pt(10)
+                                run4 = para3.add_run("\n" + Utils().getMyWord("{r_api_js}"))
+                                run4.font.name = "Arial"
+                                run4.font.size = Pt(10)
+                                run4.font.bold = True
+                                run5 = para3.add_run(js_path[0])
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5 = para3.add_run("\n" + Utils().getMyWord("{request_info}"))
+                                run5.font.name = "Arial"
+                                run5.font.size = Pt(10)
+                                run5.font.bold = True
+                                self.creat_num1 = self.creat_num1 + 1
+                                Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[6], para2)
+                                run6 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
+                                run6.font.name = "Arial"
+                                run6.font.size = Pt(10)
+                                run6.font.bold = True
+                                Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[5], para3)
+                    elif vuln_info[3] == "SQL":
                         para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
                         para3 = para2.insert_paragraph_before("")
                         UserLogin = api_info[2]
                         api_path = api_info[1]
                         run = para3.add_run(
-                            "2." + str(k - self.creat_num1 + 1) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_upload}") + "\n")
+                            "2." + str(k - self.creat_num1 + 1) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_sql}") + "\n")
                         run.font.name = "Arial"
                         run.font.size = Pt(16)
                         run.font.bold = True
@@ -388,45 +431,8 @@ class Creat_vuln_detail(): # 表格首行背景色设置
                             run6.font.size = Pt(10)
                             run6.font.bold = True
                             Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[5], para3)
-                elif vuln_info[3] == "SQL":
-                    para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
-                    para3 = para2.insert_paragraph_before("")
-                    UserLogin = api_info[2]
-                    api_path = api_info[1]
-                    run = para3.add_run(
-                        "2." + str(k - self.creat_num1 + 1) + " " + str(UserLogin) + Utils().getMyWord("{r_vuln_sql}") + "\n")
-                    run.font.name = "Arial"
-                    run.font.size = Pt(16)
-                    run.font.bold = True
-                    sql = "select path from js_file where id='%s'" % (vuln_info[2])
-                    cursor.execute(sql)
-                    js_paths = cursor.fetchall()
-                    for js_path in js_paths:
-                        run2 = para3.add_run(Utils().getMyWord("{r_api_addr}"))
-                        run2.font.name = "Arial"
-                        run2.font.size = Pt(10)
-                        run2.font.bold = True
-                        run3 = para3.add_run(api_path)
-                        run3.font.name = "Arial"
-                        run3.font.size = Pt(10)
-                        run4 = para3.add_run("\n" + Utils().getMyWord("{r_api_js}"))
-                        run4.font.name = "Arial"
-                        run4.font.size = Pt(10)
-                        run4.font.bold = True
-                        run5 = para3.add_run(js_path[0])
-                        run5.font.name = "Arial"
-                        run5.font.size = Pt(10)
-                        run5 = para3.add_run("\n" + Utils().getMyWord("{request_info}"))
-                        run5.font.name = "Arial"
-                        run5.font.size = Pt(10)
-                        run5.font.bold = True
-                        self.creat_num1 = self.creat_num1 + 1
-                        Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[6], para2)
-                        run6 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
-                        run6.font.name = "Arial"
-                        run6.font.size = Pt(10)
-                        run6.font.bold = True
-                        Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[5], para3)
+                except Exception as e:
+                    self.log.error("[Err] finding %s: %s" % (vuln_info[0], e))
             self.log.debug("vuln_detail模块正常")
         except Exception as e:
             self.log.error("[Err] %s" % e)

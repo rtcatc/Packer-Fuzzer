@@ -4,6 +4,8 @@
 import os,sqlite3,time,shutil
 from lib.common import about, paths
 from lib.reports.dbconn import docx_connect, xml_safe
+from lib.reports.stats import scan_seconds, vuln_stats
+from lib.reports.wordtools import month_label, replace_everywhere, stamp_properties
 from docx import Document   #用来建立一个word对象
 from docx.shared import Pt  #用来设置字体的大小
 from docx.shared import RGBColor
@@ -29,40 +31,9 @@ class Docx_replace():
         self.log = creatLog().get_logger()
 
     def vuln_judge(self):
-        vuln_judges = []
-        vuln_h_num = [0,6]
-        vuln_m_num = [0,2]
-        vuln_l_num = [0,1]
-        projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = docx_connect(os.sep.join(projectDBPath.split('/')))
-        cursor = connect.cursor()
-        connect.isolation_level = None
-        sql = "select * from vuln"
-        cursor.execute(sql)
-        vuln_infos = cursor.fetchall()
-        for vuln_info in vuln_infos:
-            if vuln_info[3] == "INFO":
-                vuln_m_num[0] = vuln_m_num[0] + 1
-            if vuln_info[3] == "unAuth" and vuln_info[4] == 1:
-                vuln_m_num[0] = vuln_m_num[0] + 1
-            if vuln_info[3] == "CORS":
-                vuln_l_num[0] = vuln_l_num[0] + 1
-            if vuln_info[3] == "unAuth" and vuln_info[4] == 2:
-                vuln_l_num[0] = vuln_l_num[0] + 1
-            if vuln_info[3] == "passWord":
-                vuln_h_num[0] = vuln_h_num[0] + 1
-            if vuln_info[3] == "BAC":
-                vuln_m_num[0] = vuln_m_num[0] + 1
-            if vuln_info[3] == "upLoad":
-                vuln_h_num[0] = vuln_h_num[0] + 1
-
-        vuln_score =  vuln_h_num[0]*vuln_h_num[1] + vuln_m_num[0]*vuln_m_num[1] + vuln_l_num[0]*vuln_l_num[1]
-        vuln_judges.append(vuln_score)
-        vuln_judges.append(vuln_h_num[0])
-        vuln_judges.append(vuln_m_num[0])
-        vuln_judges.append(vuln_l_num[0])
-        return vuln_judges
-
+        """``[score, high, medium, low]`` - from the shared statistics (SQL injection counts as high, as it does in the
+        terminal summary and the HTML report; this copy of the logic used to leave it out)."""
+        return vuln_stats(self.projectTag).as_list()
 
     def docxReplace(self, document):
         cmd = CommandLines().cmd()
@@ -115,12 +86,7 @@ class Docx_replace():
             scan_type = Utils().getMyWord("{mode_simple}")
         else:
             scan_type = Utils().getMyWord("{mode_adv}")
-        scan_min = int(end_time.split(":")[-2]) - int(start_time.split(":")[-2])
-        if int(scan_min) >= 1:
-            end_time_one = int(end_time.split(":")[-1]) + int(scan_min) * 60
-            scan_time = int(end_time_one) - int(start_time.split(":")[-1])
-        else:
-            scan_time = int(end_time.split(":")[-1]) - int(start_time.split(":")[-1])
+        scan_time = scan_seconds(self.projectTag)
         vuln_list = ''
         sql = "select id from vuln where type='unAuth'"
         cursor.execute(sql)
@@ -174,6 +140,9 @@ class Docx_replace():
         try:
             DICT = {
                 "{copyright_year}": about.COPYRIGHT_YEAR,
+                "{tool_version}": about.VERSION,
+                "{report_month}": month_label(Utils().getMyWord("{month_format}")),
+                "{revision_date}": time.strftime("%Y/%m/%d", time.localtime()),
                 "{report_number}": "PF-API-" + self.projectTag,
                 "{report_date}": "%s" % (report_time),
                 "{target_host}": "%s" % (host),
@@ -236,6 +205,8 @@ class Docx_replace():
                     elif sec_lv == Utils().getMyWord("{risk_h}"):
                         para.runs[i].font.color.rgb = RGBColor(238, 0, 0)
 
+        replace_everywhere(document, DICT)  # python-docx does not reach the text boxes of the cover page
+        stamp_properties(document, "Packer Fuzzer - %s" % host)
         try:
             Creat_vuln_detail(self.projectTag).creat_detail(document)
             self.log.debug("正确获取vuln_detail替换内容")

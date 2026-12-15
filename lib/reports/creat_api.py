@@ -9,6 +9,7 @@ from docx.oxml.ns import nsdecls
 from urllib.parse import urlparse
 from lib.common.utils import Utils
 from lib.reports.dbconn import docx_connect, xml_safe
+from lib.reports.wordtools import docx_text, keep_rows_together, pretty_json
 from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
 from lib.common.cmdline import CommandLines
@@ -44,7 +45,8 @@ class Creat_api():
         colorStr = 'F5F5F5'
         row = col = 1
         table = document.add_table(row, col)
-        table.rows[0].cells[0].text = xml_safe(vuln_info)
+        table.rows[0].cells[0].text = docx_text(vuln_info, truncated_note=Utils().getMyWord("{text_truncated}"))
+        keep_rows_together(table)
         para3 = para2.insert_paragraph_before("")
         Creat_api(self.projectTag).tabBgColor(table, col, colorStr)
         Creat_api(self.projectTag).move_table_after(table, para2)
@@ -87,10 +89,10 @@ class Creat_api():
                     try:
                         if api_info[4] == None:
                             api_info1 = "\" \""
-                            api_info_unicode = json.dumps(json.loads(api_info1),sort_keys=True, indent=4,ensure_ascii=False)
+                            api_info_unicode = pretty_json(api_info1)
                             Creat_api(self.projectTag).creat_table(document, api_info_unicode, para2)
                         else:
-                            api_info_unicode = json.dumps(json.loads(api_info[4]), sort_keys=True, indent = 4,ensure_ascii=False)
+                            api_info_unicode = pretty_json(api_info[4])
                             Creat_api(self.projectTag).creat_table(document, api_info_unicode, para2)
                         self.log.debug("api_info正常")
                     except Exception as e:

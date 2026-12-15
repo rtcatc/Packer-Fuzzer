@@ -63,33 +63,52 @@ And you don’t have to worry about language problems caused by internationaliza
    sudo yum -y install epel-release && sudo yum install python3 && yum install -y python3-setuptools && easy_install pip
    ```
 
-2. This tool will run native `NodeJS` code through `node_vm2`, so we recommend that you install the `NodeJS` environment (other JS runtime environments are not recommended, which may cause parsing failure). If you have not installed the relevant environment, you can install it through the following instructions: [https://www.runoob.com/nodejs/nodejs-install-setup.html](https://www.runoob.com/nodejs/nodejs-install -setup.html)
-
-   MacOS users can use the following command to quickly install:
-
-   ```bash
-   brew install node
-   ```
-
-   Ubuntu users can use the following command to quickly install:
-
-   ```bash
-   sudo apt-get install nodejs && sudo apt-get install npm
-   ```
-
-   CentOS users can use the following command to quickly install:
-
-   ```bash
-   sudo yum -y install nodejs
-   ```
-
-3. Use the following command to install the Python runtime library required by this tool with one click:
+2. Use the following command to install the Python runtime library required by this tool with one click (NodeJS is no longer needed: the URL expressions of code-split chunks are evaluated by a built-in pure Python evaluator, so no code of the target site is ever executed):
 
    ```bash
    pip3 install -r requirements.txt
    ```
 
 
+
+## 🧬 API and parameter extraction from the syntax tree
+
+When `tree-sitter` is installed (see `requirements.txt`, optional) the tool analyses every JS file with a JavaScript syntax tree instead of relying on regular expressions alone:
+
+- it recovers the **request method, URL and parameter names** of `get/post/put/delete/patch/request/fetch/$.ajax/xhr.open` calls and of `{url, method, data, params}` config objects;
+- it folds string concatenation, template strings, `.concat()` and constants of the file (`baseUrl + "/api/x"` → `/api/x`);
+- it works for Vite / Rollup / esbuild builds (`import()`, `__vite__mapDeps`) and for unminified webpack 5 loaders as well;
+- files that do not parse, or a missing `tree-sitter`, fall back to the original regular-expression flow automatically (the environment variable `PACKER_FUZZER_NO_AST=1` switches the syntax tree off).
+
+The sensitive information (`INFO`) rules were rewritten too: they recognise credentials by the shape of the value (Aliyun `LTAI`, `AKIA`, JWT, private key bodies, webhooks, ...) and by a key name together with a validated value, and no longer report code fragments or UI texts as secrets.
+
+## 🎯 Convergence of candidate URLs
+
+Every extracted API path used to be combined with every "site root / page folder × base directory (baseURL)" guess and requested, and almost all of those requests were 404. Now:
+
+- every candidate remembers where it came from (a call read from the syntax tree > an address built by concatenation > a regex hit > any path-like string); the most trustworthy paths are sent as a few `GET` probes to every "site root / page folder × base directory" guess (`[scan] base_probe_samples` in `config.ini`, default 6, 0 switches it off) and only the guesses that really answer are expanded with all candidates; the page folder is probed too, because a single page application mounted below a folder often keeps its API there, and nothing is assumed without evidence;
+- when everything answers 404, everything answers 401, the SPA's index page answers for all, or probing is off, no guess is dropped (the behaviour is then exactly what it was before the convergence existed); the passive check (`tools/passive_check.py`) never probes.
+
+The blacklists, sensitive key names, login / upload API names ... in `config.ini` are commented and verified by `tests/test_config.py` (no duplicates, every key read by the code exists). The copyright year of the reports lives in `lib/common/about.py`.
+
+## 🧪 Local tests and passive checks
+
+```bash
+pip3 install -r requirements-dev.txt
+python3 -m pytest tests -q
+```
+
+The test suite only scans the local target started by `tests/fixtures/webpack_site.py`, bound to `127.0.0.1`; everything it writes goes to a temporary directory (the environment variable `PACKER_FUZZER_WORKDIR` changes the output directory, the project directory is still the default).
+
+To check on a batch of real sites whether "JS fetching / chunk recovery / API extraction / parameter extraction" works, without any vulnerability test, use the passive check tool:
+
+```bash
+python3 tools/passive_check.py --history ~/old_commands.txt --allow-script-hosts --out result.json
+```
+
+- every line of the input file is a URL or an old `PackerFuzzer.py ...` command line (only `-u` and `-j` are read, the credentials in `-c/-d/-h` are always ignored and never sent);
+- only `GET` requests, only to the target site itself (`--allow-script-hosts` also allows `*.js` files of other hosts), with a request cap per site (`--max-requests`, 400 by default);
+- it never probes the discovered APIs and never brute-forces chunk numbers; when a line carries a `-j` list, the list is taken as the chunks the page really loads and the recovery recall is reported.
 
 ## 🦁 Parameter introduction
 

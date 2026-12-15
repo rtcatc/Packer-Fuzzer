@@ -205,13 +205,6 @@ python3 tools/passive_check.py --history ~/old_commands.txt --allow-script-hosts
 
 在提交时，为了便于我们判断，请附上`logs`目录中对应的日志文件，谢谢您的配合！
 
-与此同时您可以扫描左下方群聊二维码加入我们的微信讨论群（受微信限制，此方式暂不可用），或者您可以扫描右边“天下大木头(KpLi0rn)”的个人二维码备注“Packer Fuzzer”由他拉您入群聊：
-
-<p align="center">
-    <img alt="QR-code" src="https://data.hackinn.com/photo/PF-QRcode.jpeg?date=0121" width="20%" height="20%" style="max-width:100%;">
-    <img alt="QR-code" src="https://data.hackinn.com/photo/DMT-QRcode.jpg" width="20%" height="20%" style="max-width:100%;">
-</p>
-
 
 
 ## 🍻 贡献名单

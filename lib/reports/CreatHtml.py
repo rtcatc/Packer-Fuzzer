@@ -11,7 +11,7 @@ from lib.common.CreatLog import creatLog
 from lib.common.cmdline import CommandLines
 from lib.reports.CreatWord import Docx_replace
 from lib.reports.dbconn import html_connect
-from lib.reports.stats import VulnStats
+from lib.reports.stats import VulnStats, scan_seconds
 from lib.common import about, paths
 
 
@@ -1209,12 +1209,7 @@ class CreatHtml():
             scan_type = Utils().getMyWord("{mode_simple}")
         else:
             scan_type = Utils().getMyWord("{mode_adv}")
-        scan_min = int(end_time.split(":")[-2]) - int(start_time.split(":")[-2])
-        if int(scan_min) >= 1:
-            end_time_one = int(end_time.split(":")[-1]) + int(scan_min) * 60
-            scan_time = int(end_time_one) - int(start_time.split(":")[-1])
-        else:
-            scan_time = int(end_time.split(":")[-1]) - int(start_time.split(":")[-1])
+        scan_time = scan_seconds(self.projectTag)
         vuln_list = ''
         sql = "select id from vuln where type='unAuth'"
         cursor.execute(sql)

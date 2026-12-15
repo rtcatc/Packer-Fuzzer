@@ -9,6 +9,7 @@ from docx.oxml.ns import nsdecls
 from urllib.parse import urlparse
 from lib.common.utils import Utils
 from lib.reports.dbconn import docx_connect, xml_safe
+from lib.reports.wordtools import docx_text, keep_rows_together, pretty_json
 from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
 from lib.common.cmdline import CommandLines
@@ -34,7 +35,8 @@ class Creat_tree():
         colorStr = 'F5F5F5'
         row = col = 1
         table = document.add_table(row, col)
-        table.rows[0].cells[0].text = xml_safe(vuln_info)
+        table.rows[0].cells[0].text = docx_text(vuln_info, truncated_note=Utils().getMyWord("{text_truncated}"))
+        keep_rows_together(table)
         para3 = para2.insert_paragraph_before("")
         Creat_tree(self.projectTag).tabBgColor(table, col, colorStr)
         Creat_tree(self.projectTag).move_table_after(table, para2)

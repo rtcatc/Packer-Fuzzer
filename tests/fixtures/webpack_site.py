@@ -57,6 +57,8 @@ CHUNK_0 = r"""(window.webpackJsonp=window.webpackJsonp||[]).push([[0],{
 var s=n("zzzz");
 function ping(){return s.get("/api/chunk0/ping",{params:{}})}
 function notices(){return s.get("/api/notice/list",{params:{}})}
+function plain(){return s.get("/api/plain/text",{params:{}})}
+function big(){return s.get("/api/big/dump",{params:{}})}
 }}]);
 """
 
@@ -202,6 +204,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, VITE_INDEX, "text/html; charset=utf-8")
         if path in STATIC:
             return self._send(200, STATIC[path], "application/javascript")
+        if path == "/api/big/dump":  # 60 KB of text: a Word table cell must not carry all of it
+            return self._send(200, "\n".join("row %05d %s" % (i, "x" * 40) for i in range(1100)), "text/plain; charset=utf-8")
+        if path == "/api/plain/text":
+            return self._send(200, "plain text answer, not json: {broken", "text/plain; charset=utf-8")
         if path in GET_ONLY:
             code, body = GET_ONLY[path](q)
             return self._send(code, body)
