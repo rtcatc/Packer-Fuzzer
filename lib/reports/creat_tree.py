@@ -94,7 +94,7 @@ class Creat_tree():
             self.loop_branch(new_level_list, level_add, trunk)
         para1 = Creat_tree(self.projectTag).locat_suggest(document)
         para2 = para1.insert_paragraph_before("")
-        run2 = para2.add_run("当前网站资源树如下：")
+        run2 = para2.add_run(Utils().getMyWord("{site_tree}"))
         run2.font.name = "Arial"
         run2.font.size = Pt(11)
         run2.font.bold = True

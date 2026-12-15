@@ -18,6 +18,12 @@ from docx.oxml.xmlchemy import OxmlElement
 from lib.common.cmdline import CommandLines
 
 
+def label(key, number=None):
+    """A translated caption without its trailing colon, then ``: `` (or `` 1: `` for a numbered one)."""
+    text = Utils().getMyWord(key).rstrip("：: ")
+    return text + (" %d" % number if number else "") + ": "
+
+
 class Creat_vuln_detail(): # 表格首行背景色设置
 
     def __init__(self,projectTag):
@@ -198,19 +204,19 @@ class Creat_vuln_detail(): # 表格首行背景色设置
                     run5.font.name = "Arial"
                     run5.font.size = Pt(16)
                     run5.font.bold = True
-                    run6 = para3.add_run("网址:")
+                    run6 = para3.add_run(label("{vuln_path}"))
                     run6.font.name = "Arial"
                     run6.font.size = Pt(10)
                     run6.font.bold = True
                     run7 = para3.add_run(api_path)
                     run7.font.name = "Arial"
                     run7.font.size = Pt(10)
-                    run8 = para3.add_run("\n" + "{response_head}")
+                    run8 = para3.add_run("\n" + Utils().getMyWord("{response_head}"))
                     run8.font.name = "Arial"
                     run8.font.size = Pt(10)
                     run8.font.bold = True
                     Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[7], para2)
-                    run9 = para2.add_run("\n" + "{request_head}")
+                    run9 = para2.add_run("\n" + Utils().getMyWord("{request_head}"))
                     run9.font.name = "Arial"
                     run9.font.size = Pt(10)
                     run9.font.bold = True
@@ -329,8 +335,10 @@ class Creat_vuln_detail(): # 表格首行背景色设置
                             run5.font.size = Pt(10)
                             run5.font.bold = True
                             self.creat_num1 = self.creat_num1 + 1
-                            info1 = "请求内容1: " + vuln_info[5].split("§§§")[0] + "\n\n" + "请求内容2: " + vuln_info[5].split("§§§")[1]
-                            info2 = "响应内容1: " + vuln_info[6].split("§§§")[0] + "\n\n" + "响应内容2: " + vuln_info[6].split("§§§")[1]
+                            info1 = (label("{request_info}", 1) + vuln_info[5].split("§§§")[0] + "\n\n" +
+                                     label("{request_info}", 2) + vuln_info[5].split("§§§")[1])
+                            info2 = (label("{respons_info}", 1) + vuln_info[6].split("§§§")[0] + "\n\n" +
+                                     label("{respons_info}", 2) + vuln_info[6].split("§§§")[1])
                             Creat_vuln_detail(self.projectTag).creat_table(document, info2 ,para2)
                             run6 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
                             run6.font.name = "Arial"

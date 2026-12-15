@@ -11,6 +11,7 @@ from lib.common.CreatLog import creatLog
 from lib.common.cmdline import CommandLines
 from lib.reports.CreatWord import Docx_replace
 from lib.reports.dbconn import html_connect
+from lib.reports.stats import VulnStats
 from lib.common import about, paths
 
 
@@ -1290,64 +1291,22 @@ class CreatHtml():
 
         return reports_str
 
-    def vuln_pie_html(self):
-        vuln_pie_str = ""
-        vuln_cors_num = vuln_bac_num=vuln_sql_num=vuln_info_num = vuln_unauth_num = vuln_passWord_num= vuln_upload_num = 0
+    PIE_TYPES = (("unAuth", "{unauth_vuln}"), ("INFO", "{info_vuln}"), ("passWord", "{password_vuln}"),
+                 ("CORS", "{CORS_vuln}"), ("BAC", "{BAC_vuln}"), ("upLoad", "{upload_vuln}"), ("SQL", "{sql_vuln}"))
 
-        projectDBPath = DatabaseType(self.projectTag).getPathfromDB() + self.projectTag + ".db"
-        connect = html_connect(os.sep.join(projectDBPath.split('/')))
-        cursor = connect.cursor()
-        connect.isolation_level = None
-        sql = "select * from vuln"
-        cursor.execute(sql)
-        vuln_infos = cursor.fetchall()
-        for vuln_info in vuln_infos:
-            if vuln_info[3] == "INFO":
-                vuln_info_num = vuln_info_num + 1
-            if vuln_info[3] == "unAuth":
-                vuln_unauth_num = vuln_unauth_num + 1
-            if vuln_info[3] == "passWord":
-                vuln_passWord_num = vuln_passWord_num + 1
-            if vuln_info[3] == "CORS":
-                vuln_cors_num = vuln_cors_num + 1
-            if vuln_info[3] == "BAC":
-                vuln_bac_num = vuln_bac_num + 1
-            if vuln_info[3] == "upLoad":
-                vuln_upload_num = vuln_upload_num + 1
-            if vuln_info[3] == "SQL":
-                vuln_sql_num = vuln_sql_num + 1
-        vuln_pie_unauth_str = "{name: '%s', value: {vuln_unauth_num}}," % (Utils().getMyWord("{unauth_vuln}"))
-        vuln_pie_info_str = "{name: '%s', value: {vuln_info_num} }"  % (Utils().getMyWord("{info_vuln}"))
-        vuln_pie_passWord_str = "{name: '%s', value: {vuln_passWord_num} }" % (Utils().getMyWord("{password_vuln}"))
-        vuln_pie_cors_str = "{name: '%s', value: {vuln_cors_num} }" % (Utils().getMyWord("{CORS_vuln}"))
-        vuln_pie_bac_str = "{name: '%s', value: {vuln_BAC_num} }" % (Utils().getMyWord("{BAC_vuln}"))
-        vuln_pie_upload_str = "{name: '%s', value: {vuln_upload_num} }" % (Utils().getMyWord("{upload_vuln}"))
-        vuln_pie_sql_str = "{name: '%s', value: {vuln_sql_num} }" % (Utils().getMyWord("{sql_vuln}"))
-        no_vuln_str = "{name: '%s', value: 1 }"% (Utils().getMyWord("{no_vuln}"))
-        if vuln_unauth_num:
-            vuln_pie_unauth_str = vuln_pie_unauth_str.replace("{vuln_unauth_num}",str(vuln_unauth_num))
-            vuln_pie_str = vuln_pie_str + vuln_pie_unauth_str
-        if vuln_info_num:
-            vuln_pie_info_str = vuln_pie_info_str.replace("{vuln_info_num}",str(vuln_info_num))
-            vuln_pie_str = vuln_pie_str + vuln_pie_info_str
-        if vuln_passWord_num:
-            vuln_pie_passWord_str = vuln_pie_passWord_str.replace("{vuln_passWord_num}",str(vuln_passWord_num))
-            vuln_pie_str = vuln_pie_str + vuln_pie_passWord_str
-        if vuln_cors_num:
-            vuln_pie_cors_str = vuln_pie_cors_str.replace("{vuln_cors_num}", str(vuln_cors_num))
-            vuln_pie_str = vuln_pie_str + vuln_pie_cors_str
-        if vuln_bac_num:
-            vuln_pie_bac_str = vuln_pie_bac_str.replace("{vuln_BAC_num}", str(vuln_bac_num))
-            vuln_pie_str = vuln_pie_str + vuln_pie_bac_str
-        if vuln_upload_num:
-            vuln_pie_upload_str = vuln_pie_upload_str.replace("{vuln_upload_num}", str(vuln_upload_num))
-            vuln_pie_str = vuln_pie_str + vuln_pie_upload_str
-        if vuln_sql_num:
-            vuln_pie_sql_str = vuln_pie_sql_str.replace("{vuln_sql_num}", str(vuln_sql_num))
-            vuln_pie_str = vuln_pie_str + vuln_pie_sql_str
-        if vuln_unauth_num == 0 and vuln_info_num == 0 and vuln_passWord_num == 0 and vuln_cors_num == 0 and vuln_bac_num == 0 and vuln_upload_num == 0 and vuln_sql_num == 0:
-            vuln_pie_str = vuln_pie_str + no_vuln_str
-        return vuln_pie_str
+    @staticmethod
+    def js_string(text):
+        """``text`` as a JavaScript string literal (a French label contains an apostrophe: ``'...'`` broke the chart)."""
+        quoted = json.dumps(text, ensure_ascii=False)
+        return quoted.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+    def vuln_pie_html(self):
+        """The ``{name: "...", value: n}`` entries of the pie chart, comma separated (only the types that were found)."""
+        counts = VulnStats(DatabaseType(self.projectTag).vulns()).by_type
+        entries = [(Utils().getMyWord(key), counts[kind]) for kind, key in self.PIE_TYPES if counts.get(kind)]
+        if not entries:
+            entries = [(Utils().getMyWord("{no_vuln}"), 1)]
+        return ",".join("{name: %s, value: %d}" % (self.js_string(name), value) for name, value in entries)
 
     def suggest_html(self):
         suggest_html_str = ""
@@ -1573,6 +1532,7 @@ class CreatHtml():
         html_str = html_str.replace("{suggest_foryou}", suggest_whole[0])
         html_str = html_str.replace("{suggest_nav}", suggest_whole[1])
         html_str = html_str.replace("{copyright_year}", about.COPYRIGHT_YEAR)
+        html_str = html_str.replace("{report_host}", html.escape(str(DatabaseType(self.projectTag).getInfo("host", "")), quote=True))
         return html_str
 
     def CreatMe(self):

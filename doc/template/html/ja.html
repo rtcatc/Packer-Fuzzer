@@ -1,18 +1,17 @@
 <!DOCTYPE html>
-<html style="height: auto;"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
-  <title>Packer Fuzzer</title>
+<html lang="ja" style="height: auto;"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+  <title>Packer Fuzzer - {report_host}</title>
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Pocker Fuzzer Report">
-  <meta name="author" content="LUNPIN-III">
+  <meta name="author" content="Lupin-III">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- 图标 -->
-  <link rel="icon" href="">
+  <link rel="icon" href="res/images.jpeg">
   <link rel="stylesheet" href="./res/all.min.css">
   <link rel="stylesheet" href="./res/adminlte.min.css">
   <link rel="stylesheet" href="./res/OverlayScrollbars.min.css">
   <link rel="stylesheet" href="./res/ionicons.min.css">
-  <link href="./res/css" rel="stylesheet">
     <link rel="stylesheet" href="./res/dataTables.bootstrap4.min.css">
      <style type="text/css" media="print">
         @page { size: landscape; }
@@ -322,12 +321,14 @@
                         var chart = new G2.Chart({
                           id: 'c1',
                           forceFit: true,
-                          height: 200
+                          // one legend row per entry (long names do not share a line): reserve the room below the pie
+                          height: 200 + data.length * 24,
+                          plotCfg: {margin: [28, 50, 24 + data.length * 24, 50]}
                         });
                         chart.source(data);
                         // 重要：绘制饼图时，必须声明 theta 坐标系
                         chart.coord('theta', {
-                          radius: 0.9 // 设置饼图的大小
+                          radius: 0.8 // 设置饼图的大小
                         });
                         chart.legend('name', {
                           position: 'bottom',
@@ -351,14 +352,13 @@
                           .position(Stat.summary.percent('value'))
                           .color('name')
                           .label('name*..percent',function(name, percent){
-                          percent = (percent * 100).toFixed(2) + '%';
-                          return name + ' ' + percent;
+                          return (percent * 100).toFixed(1) + '%';  // the legend already names the slice
                         });
                         chart.render();
                         // 设置默认选中
                         var geom = chart.getGeoms()[0]; // 获取所有的图形
                         var items = geom.getData(); // 获取图形对应的数据
-                        geom.setSelected(items[1]); // 设置选中
+                        if (items.length) { geom.setSelected(items[items.length > 1 ? 1 : 0]); } // 设置选中
                       </script>
                     </div>
                     {sum_of_reports}
