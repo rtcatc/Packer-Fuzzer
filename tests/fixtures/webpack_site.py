@@ -158,6 +158,7 @@ class Handler(BaseHTTPRequestHandler):
     # keep the test output quiet
     def log_message(self, fmt, *args):  # noqa: D401
         self.server.request_log.append((self.command, self.path))
+        self.server.header_log.append(dict(self.headers))
 
     # -- helpers ---------------------------------------------------------
     def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
@@ -263,6 +264,7 @@ class FixtureSite(object):
         self.httpd.daemon_threads = True
         self.httpd.spa_fallback = spa_fallback
         self.httpd.request_log = []
+        self.httpd.header_log = []  # the headers of every request, parallel to request_log
         self._thread = None
 
     @property
@@ -276,6 +278,10 @@ class FixtureSite(object):
     @property
     def requests(self):
         return self.httpd.request_log
+
+    @property
+    def headers_seen(self):
+        return self.httpd.header_log
 
     def start(self):
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)

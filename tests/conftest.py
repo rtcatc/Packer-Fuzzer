@@ -30,6 +30,7 @@ def fixture_site():
 def site(fixture_site):
     """Base URL of the fixture; the request log is cleared for every test."""
     fixture_site.requests.clear()
+    fixture_site.headers_seen.clear()
     return fixture_site.url
 
 
