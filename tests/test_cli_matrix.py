@@ -53,10 +53,12 @@ def test_cookie_and_extra_header_reach_the_server_even_with_a_colon_in_the_value
     assert all(h.get("X-Trace") == "a:b:c" for h in api_requests)           # head.split(":")[1] used to cut it to "a"
 
 
-def test_user_agent_is_rotated_but_always_present(site, fixture_site, run_cli):
+def test_user_agent_is_rotated_but_always_one_of_the_tools_own(site, fixture_site, run_cli):
+    from lib.common.http import FIXED_UA, USER_AGENTS
     run_ok(run_cli, "-u", site, "-l", "en", "-r", "txt", "-s", "ua")
     agents = {h.get("User-Agent") for h in fixture_site.headers_seen}
-    assert None not in agents and all(a.startswith("Mozilla/") for a in agents)
+    assert None not in agents                                               # no request goes out as python-requests
+    assert agents <= set(USER_AGENTS) | {FIXED_UA}, agents - set(USER_AGENTS)
 
 
 def test_user_given_base_directory_is_used(site, fixture_site, run_cli):
