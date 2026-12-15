@@ -613,10 +613,9 @@ class CreatHtml():
                     sql = "select path from js_file where id='%s'" % (vuln_info[2])
                     cursor.execute(sql)
                     js_paths = cursor.fetchall()
-                    vuln_res1 = vuln_info[5].split("§§§")[0]
-                    vuln_res2 = vuln_info[5].split("§§§")[1]
-                    vuln_res3 = vuln_info[6].split("§§§")[0]
-                    vuln_res4 = vuln_info[6].split("§§§")[1]
+                    js_path = js_paths[0] if js_paths else ("",)  # this finding's own JS file, not what an earlier section left behind
+                    vuln_res1, vuln_res2 = (vuln_info[5] or "").split("§§§", 1) if "§§§" in (vuln_info[5] or "") else (vuln_info[5] or "", "")
+                    vuln_res3, vuln_res4 = (vuln_info[6] or "").split("§§§", 1) if "§§§" in (vuln_info[6] or "") else (vuln_info[6] or "", "")
                     self.creat_vuln_num = self.creat_vuln_num + 1
                     BAC_info_html = BAC_info_html.replace("{vuln_risk}", Utils().getMyWord("{r_l_m}"))
                     BAC_info_html = BAC_info_html.replace("{vuln_url}", api_info[1])
@@ -660,6 +659,7 @@ class CreatHtml():
                     sql = "select path from js_file where id='%s'" % (vuln_info[2])
                     cursor.execute(sql)
                     js_paths = cursor.fetchall()
+                    js_path = js_paths[0] if js_paths else ("",)  # this finding's own JS file, not what an earlier section left behind
                     self.creat_vuln_num = self.creat_vuln_num + 1
                     upload_info_html = upload_info_html.replace("{vuln_risk}", Utils().getMyWord("{r_l_h}"))
                     upload_info_html = upload_info_html.replace("{vuln_url}", api_info[1])
@@ -701,6 +701,7 @@ class CreatHtml():
                     sql = "select path from js_file where id='%s'" % (vuln_info[2])
                     cursor.execute(sql)
                     js_paths = cursor.fetchall()
+                    js_path = js_paths[0] if js_paths else ("",)  # this finding's own JS file, not what an earlier section left behind
                     self.creat_vuln_num = self.creat_vuln_num + 1
                     upload_info_html = upload_info_html.replace("{vuln_risk}", Utils().getMyWord("{r_l_h}"))
                     upload_info_html = upload_info_html.replace("{vuln_url}", api_info[1])
@@ -1501,20 +1502,29 @@ class CreatHtml():
 
     def HtmlReplace(self,HtmlStr):
         html_str = HtmlStr
-        try:
-            vuln_detail = CreatHtml(self.projectTag, self.html_filepath).vuln_detail_html()
-            vuln_list = CreatHtml(self.projectTag, self.html_filepath).api_list_html()
-            vuln_nav = CreatHtml(self.projectTag, self.html_filepath).vuln_nav_html()
-            vuln_js = CreatHtml(self.projectTag, self.html_filepath).js_list_html()
-            api_list = CreatHtml(self.projectTag, self.html_filepath).api_list_table()
-            api_detial = CreatHtml(self.projectTag, self.html_filepath).api_detail_html()
-            sum_of_reports = CreatHtml(self.projectTag, self.html_filepath).report_html()
-            vuln_pie = CreatHtml(self.projectTag, self.html_filepath).vuln_pie_html()
-            suggest_whole =  CreatHtml(self.projectTag, self.html_filepath).suggest_html()
-            self.log.debug("html所有替换模块正常")
-            vuln_list = vuln_list[:-4]
-        except Exception as e:
-            self.log.error("[Err] %s" % e)
+
+        def build(name, default=""):
+            """Each part of the page on its own: one that fails is left out, the others are still written.
+
+            (A single ``try`` around all of them left the later variables unassigned after the first failure,
+            ``HtmlReplace`` raised, and no report was written at all - issue #98.)"""
+            try:
+                return getattr(CreatHtml(self.projectTag, self.html_filepath), name)()
+            except Exception as e:
+                self.log.error("[Err] %s: %s" % (name, e))
+                return default
+
+        vuln_detail = build("vuln_detail_html")
+        vuln_list = build("api_list_html")
+        vuln_nav = build("vuln_nav_html")
+        vuln_js = build("js_list_html")
+        api_list = build("api_list_table")
+        api_detial = build("api_detail_html")
+        sum_of_reports = build("report_html")
+        vuln_pie = build("vuln_pie_html")
+        suggest_whole = build("suggest_html", ("", ""))
+        vuln_list = vuln_list[:-4]
+        self.log.debug("html所有替换模块正常")
 
         html_str = html_str.replace("{vuln_detial}", vuln_detail)
         html_str = html_str.replace("{vuln_list}", vuln_list)

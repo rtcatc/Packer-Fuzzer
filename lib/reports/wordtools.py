@@ -28,6 +28,12 @@ BINARY_PLACEHOLDER = "[binary data omitted]"
 _CONTROL = re.compile("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f\\ufffd]")
 
 
+def split_pair(text, sep="\u00a7\u00a7\u00a7"):
+    """``"outlier§§§baseline"`` -> ``(outlier, baseline)``; a value without the separator is ``(value, "")``."""
+    first, _, second = ("" if text is None else str(text)).partition(sep)
+    return first, second
+
+
 def pretty_json(text):
     """Indented JSON of ``text``; the text itself when it is not JSON (never raises, nothing to log)."""
     if text is None:

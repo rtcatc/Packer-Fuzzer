@@ -11,7 +11,7 @@ from docx.shared import RGBColor
 from urllib.parse import urlparse
 from lib.common.utils import Utils
 from lib.reports.dbconn import docx_connect, xml_safe
-from lib.reports.wordtools import docx_text, keep_rows_together, pretty_json
+from lib.reports.wordtools import docx_text, keep_rows_together, pretty_json, split_pair
 from lib.Database import DatabaseType
 from lib.common.CreatLog import creatLog
 from docx.text.paragraph import Paragraph
@@ -339,10 +339,11 @@ class Creat_vuln_detail(): # 表格首行背景色设置
                                 run5.font.size = Pt(10)
                                 run5.font.bold = True
                                 self.creat_num1 = self.creat_num1 + 1
-                                info1 = (label("{request_info}", 1) + vuln_info[5].split("§§§")[0] + "\n\n" +
-                                         label("{request_info}", 2) + vuln_info[5].split("§§§")[1])
-                                info2 = (label("{respons_info}", 1) + vuln_info[6].split("§§§")[0] + "\n\n" +
-                                         label("{respons_info}", 2) + vuln_info[6].split("§§§")[1])
+                                requests, responses = split_pair(vuln_info[5]), split_pair(vuln_info[6])
+                                info1 = (label("{request_info}", 1) + requests[0] + "\n\n" +
+                                         label("{request_info}", 2) + requests[1])
+                                info2 = (label("{respons_info}", 1) + responses[0] + "\n\n" +
+                                         label("{respons_info}", 2) + responses[1])
                                 Creat_vuln_detail(self.projectTag).creat_table(document, info2 ,para2)
                                 run6 = para2.add_run("\n" + Utils().getMyWord("{r_api_res}"))
                                 run6.font.name = "Arial"
@@ -393,6 +394,11 @@ class Creat_vuln_detail(): # 表格首行背景色设置
                                 run6.font.bold = True
                                 Creat_vuln_detail(self.projectTag).creat_table(document, vuln_info[5], para3)
                     elif vuln_info[3] == "SQL":
+                        # this branch never looked its API up and printed the one an earlier branch had left behind:
+                        # the SQL injection found on /api/search was listed under /api/file/upload
+                        sql = "select * from api_tree where id='%s'" % (vuln_info[1])
+                        cursor.execute(sql)
+                        api_info = cursor.fetchone() or (vuln_info[1], "?", "?")
                         para2 = Creat_vuln_detail(self.projectTag).insert_paragraph_after(para1)
                         para3 = para2.insert_paragraph_before("")
                         UserLogin = api_info[2]
