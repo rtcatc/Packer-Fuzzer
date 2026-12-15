@@ -43,8 +43,8 @@ DATE_FORMAT_RE = re.compile(r'^(?:[YMDHhmsdyaA]{1,4}[/.:-]){1,2}[YMDHhmsdyaA]{1,
 # whitespace, regex / markup / quoting characters, and CJK or full-width text (UI labels like "展开/折叠")
 NOT_PATH_CHARS = re.compile(r'[\s\\<>|^()\[\]*,;"\'`\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]')
 MAX_API_LENGTH = 200
-# files that are never an API; matched with ``endswith`` (the config's ``apiExts`` is matched as a substring and
-# cannot take short entries such as ".map" without rejecting ".mapper")
+# default of ``[blacklist] staticExts``: files that are never an API; matched with ``endswith`` (``apiExts`` is matched
+# as a substring and cannot take short entries such as ".map" without rejecting ".mapper")
 STATIC_FILE_EXTS = (".afm", ".webp", ".ico", ".map", ".wasm", ".swf", ".pdf", ".avi", ".mov", ".wav", ".ogg",
                     ".webm", ".m4a", ".apk", ".exe", ".dmg", ".zip", ".rar", ".7z", ".gz", ".tar", ".html", ".htm")
 
@@ -82,8 +82,11 @@ class Apicollect():
     def __init__(self, projectTag, options):
         self.options = options
         self.projectTag = projectTag
-        self.apiExts = readConfig.ReadConfig().getList('blacklist', 'apiExts')
-        self.static_exts = tuple(e for e in self.apiExts if len(e) > 1 and e.startswith(".")) + STATIC_FILE_EXTS
+        reader = readConfig.ReadConfig()
+        self.apiExts = reader.getList('blacklist', 'apiExts')
+        configured = reader.getOptional('blacklist', 'staticExts')  # older config files lack the key: built-in list
+        extra = tuple(e for e in configured.split(",") if e) if configured is not None else STATIC_FILE_EXTS
+        self.static_exts = tuple(e for e in self.apiExts if len(e) > 1 and e.startswith(".")) + extra
         self.log = creatLog().get_logger()
         self.baseUrlPaths = []  # in order of discovery, "/" always first
         self.baseUrlCounts = Counter()

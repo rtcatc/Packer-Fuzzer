@@ -2,6 +2,7 @@
 # -*- encoding: utf-8 -*-
 
 import random
+from lib.common import about
 from lib.common.utils import Utils
 from lib.common.cmdline import CommandLines
 
@@ -80,6 +81,6 @@ def RandomBanner():
     # (importing this module used to print the banner as a side effect; now the caller decides)
     if CommandLines().cmd().silent is None:
         print(Banner7)
-        print("©2023 Poc-Sir、KpLi0rn、Liucy、RachesseHS、Lupin-III")
-        print("Project Hub: https://github.com/rtcatc/Packer-Fuzzer")
+        print("©%s %s" % (about.COPYRIGHT_YEAR, about.TEAM_MEMBERS))
+        print("Project Hub: " + about.PROJECT_URL)
         print(Utils().getMyWord("{xhlj}") + "\n")

@@ -99,6 +99,12 @@ def test_hostile_responses_cannot_break_or_inject_into_the_reports(site, run_cli
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
     assert "{vuln_" not in page and "{api_" not in page      # no placeholder left behind
     assert os.path.getsize(os.path.join(reports, "hostile.txt")) > 0
+    assert "© 2027 Packer Fuzzer" in page and "{copyright_year}" not in page
+    from docx import Document
+    word = [f for f in os.listdir(reports) if f.endswith(".docx")]
+    assert word, os.listdir(reports)
+    texts = [p.text for p in Document(os.path.join(reports, word[0])).paragraphs]
+    assert any(t.startswith("© 2027 ") for t in texts) and not any("{copyright_year}" in t for t in texts)
     assert any(f.endswith((".docx", ".doc")) for f in os.listdir(reports)), os.listdir(reports)
 
 

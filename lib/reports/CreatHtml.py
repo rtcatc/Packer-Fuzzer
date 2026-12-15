@@ -11,7 +11,7 @@ from lib.common.CreatLog import creatLog
 from lib.common.cmdline import CommandLines
 from lib.reports.CreatWord import Docx_replace
 from lib.reports.dbconn import html_connect
-from lib.common import paths
+from lib.common import about, paths
 
 
 class CreatHtml():
@@ -1572,6 +1572,7 @@ class CreatHtml():
         html_str = html_str.replace("{vuln_pie}", vuln_pie)
         html_str = html_str.replace("{suggest_foryou}", suggest_whole[0])
         html_str = html_str.replace("{suggest_nav}", suggest_whole[1])
+        html_str = html_str.replace("{copyright_year}", about.COPYRIGHT_YEAR)
         return html_str
 
     def CreatMe(self):

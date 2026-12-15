@@ -2,7 +2,7 @@
 # -*- encoding: utf-8 -*-
 
 import os,sqlite3,time,shutil
-from lib.common import paths
+from lib.common import about, paths
 from lib.reports.dbconn import docx_connect, xml_safe
 from docx import Document   #用来建立一个word对象
 from docx.shared import Pt  #用来设置字体的大小
@@ -173,6 +173,7 @@ class Docx_replace():
              extra_head = Utils().getMyWord("{no_extra_head}")
         try:
             DICT = {
+                "{copyright_year}": about.COPYRIGHT_YEAR,
                 "{report_number}": "PF-API-" + self.projectTag,
                 "{report_date}": "%s" % (report_time),
                 "{target_host}": "%s" % (host),

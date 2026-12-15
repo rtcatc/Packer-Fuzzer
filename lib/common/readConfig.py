@@ -49,7 +49,20 @@ class ReadConfig(object):
 
         Items are NOT stripped: a lone space is a legal blacklist entry.
         Only empty items (e.g. from a trailing comma) are dropped, because an empty
-        string would match everything.
+        string would match everything; repeated items are dropped as well (order kept).
         """
         value = _load(self.path)[sections][key]
-        return [item for item in value.split(sep) if item != ""]
+        return list(dict.fromkeys(item for item in value.split(sep) if item != ""))
+
+    def getOptional(self, sections, key, default=None):
+        """The raw value, or ``default`` when the section / key is missing (config files of older versions)."""
+        parser = _load(self.path)
+        if parser.has_option(sections, key):
+            return parser.get(sections, key)
+        return default
+
+    def getInt(self, sections, key, default):
+        try:
+            return int(str(self.getOptional(sections, key, default)).strip())
+        except ValueError:
+            return default
